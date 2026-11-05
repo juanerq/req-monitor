@@ -122,6 +122,20 @@ function plain(value: string | undefined, limit: number): string | null {
   return text || null;
 }
 
+/** The portal can put avatar, display name and contact metadata in one requester field. */
+function requesterDisplayName(value: string | null): string | null {
+  if (!value) return null;
+  const lines = value.split("\n");
+  if (lines.length < 3) return value;
+  const offset = /^\p{L}$/u.test(lines[0]) ? 1 : 0;
+  const name = lines[offset];
+  if (!/^[\p{L}][\p{L}' -]*\p{L}$/u.test(name) || name.trim().split(/\s+/).length < 2 ||
+      !lines.slice(offset + 1).every((line) =>
+        /^(?:ID de usuario|User ID)\s*:?\s*\S+/i.test(line) ||
+        /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(line))) return value;
+  return name;
+}
+
 function key(label: string): string {
   return label.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim().replace(/:$/, "").toLowerCase();
 }
@@ -186,7 +200,8 @@ export function parseReqDetails(input: {
     description,
     projectName: projectName(description),
     instructions: get(["instrucciones", "instructions"], limits.long),
-    requester: get(["peticion para", "requested for", "request for", "solicitante", "requester"]) ?? plain(input.headlineRequester ?? undefined, limits.short),
+    requester: requesterDisplayName(get(["peticion para", "requested for", "request for", "solicitante", "requester"]))
+      ?? plain(input.headlineRequester ?? undefined, limits.short),
     requesterUserId: get(["id de usuario", "user id", "identificador de usuario"]),
     requesterEmail: get(["correo electronico", "email", "e-mail"]),
     requesterPhone: get(["telefono", "numero de telefono", "pedido para telefono", "numero de contacto", "phone", "phone number"]),
