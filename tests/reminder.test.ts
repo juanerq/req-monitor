@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { processReqResult, reminderDay } from "../monitor-req.ts";
+import { buildTeamsPayload, processReqResult, reminderDay } from "../monitor-req.ts";
 import { deriveCommentCycle } from "../deadline.ts";
 
 const due = { dueAt: "2026-10-10T04:59:00.000Z", sourceKey: "operations-cycle-1" };
@@ -10,6 +10,36 @@ const result = {
   latestOperationsComment: { author: "Operations", date: "9 oct 2026, 08:00", text: "Before 09/10/2026", attachments: [] },
   activeDeadline: due,
 };
+
+test("Teams card separates key properties, Operations comment, and links without changing actions", () => {
+  const payload = buildTeamsPayload("REQ pendiente de respuesta: REQ123\nTítulo: Example title\nProyecto: Example project\nMicroservicio: api-one\nEstado del portal: Open\nOperaciones: Operations Team\nFecha: 9 oct 2026, 08:00\n\nComentario:\nCheck the change\n\nAdjuntos:\n- example.txt\n\nAbrir REQ: https://portal.example.test/req/123",
+    "https://portal.example.test/req/123", ["https://git.example.test/pullrequest/1"]);
+  const card = (payload.attachments as Array<{ content: { body: Array<Record<string, unknown>>; actions: Array<{ url: string }> } }>)[0].content;
+  assert.equal(card.body[0].type, "Container");
+  const facts = card.body.find((item) => item.type === "FactSet");
+  assert.deepEqual(facts?.facts, [
+    { title: "Título", value: "Example title" }, { title: "Proyecto", value: "Example project" },
+    { title: "Microservicio", value: "api-one" }, { title: "Estado del portal", value: "Open" },
+    { title: "Operaciones", value: "Operations Team" }, { title: "Fecha", value: "9 oct 2026, 08:00" },
+  ]);
+  assert.ok(card.body.some((item) => item.text === "Comentario de Operaciones"));
+  assert.ok(card.body.some((item) => item.text === "Check the change"));
+  assert.ok(card.body.some((item) => item.text === "Adjuntos"));
+  assert.deepEqual(card.actions.map((action) => action.url), [
+    "https://portal.example.test/req/123", "https://git.example.test/pullrequest/1",
+  ]);
+});
+
+test("test, reminder, and finalized cards retain banners and action links", () => {
+  const card = (message: string) => (buildTeamsPayload(message, "https://portal.example.test/req/1", [])
+    .attachments as Array<{ content: { body: Array<Record<string, unknown>>; actions: Array<{ url: string }> } }>)[0].content;
+  const reminder = card("Recordatorio: REQ pendiente de respuesta: REQ1\nPlazo indicado: 5/11/2026, 9:00 a. m.\nAbrir REQ: https://portal.example.test/req/1");
+  assert.deepEqual(reminder.body.find((item) => item.type === "FactSet")?.facts,
+    [{ title: "Plazo indicado", value: "5/11/2026, 9:00 a. m." }]);
+  assert.deepEqual(reminder.actions.map((action) => action.url), ["https://portal.example.test/req/1"]);
+  assert.match(JSON.stringify(card("Prueba de notificación").body[0]), /Integración activa/);
+  assert.match(JSON.stringify(card("REQ finalizada: REQ1").body[0]), /REQ finalizada/);
+});
 
 test("morning uses Colombia's local day, not the host timezone or UTC day", () => {
   assert.equal(reminderDay(new Date("2026-10-09T12:59:59Z")), null);

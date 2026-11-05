@@ -326,7 +326,7 @@ export async function processReqResult(
   return next;
 }
 
-function buildTeamsPayload(
+export function buildTeamsPayload(
   message: string,
   actionUrl: string,
   pullRequestUrls: string[],
@@ -341,6 +341,31 @@ function buildTeamsPayload(
     : isFinalized
       ? "✓ REQ finalizada"
       : "⚠ Acción requerida";
+  const facts: { title: string; value: string }[] = [];
+  const sections: { heading: string; lines: string[] }[] = [];
+  const other: string[] = [];
+  let current: { heading: string; lines: string[] } | null = null;
+  for (const line of details) {
+    if (line === "Comentario:" || line === "Adjuntos:" || /^Pull Requests?:$/.test(line)) {
+      current = { heading: line.slice(0, -1), lines: [] };
+      sections.push(current);
+    } else if (/^Abrir REQ: /.test(line)) {
+      current = null; // The primary action already carries this link.
+    } else if (current) {
+      current.lines.push(line);
+    } else if (/^(Título|Proyecto|Microservicios?|Estado del portal|Operaciones|Última respuesta de Operaciones|Fecha|Plazo indicado): /.test(line)) {
+      const separator = line.indexOf(": ");
+      facts.push({ title: line.slice(0, separator), value: line.slice(separator + 2) });
+    } else if (line.trim()) {
+      other.push(line);
+    }
+  }
+  const sectionBlocks = sections.filter((section) => section.lines.some((line) => line.trim()))
+    .flatMap((section) => [
+      { type: "TextBlock", text: section.heading === "Comentario" ? "Comentario de Operaciones" : section.heading,
+        weight: "Bolder", spacing: "Medium", separator: true },
+      { type: "TextBlock", text: section.lines.join("\n").trim(), wrap: true },
+    ]);
   return {
     type: "message",
     attachments: [
@@ -374,12 +399,9 @@ function buildTeamsPayload(
               wrap: true,
               spacing: "Large",
             },
-            {
-              type: "TextBlock",
-              text: details.join("\n"),
-              wrap: true,
-              spacing: "Medium",
-            },
+            ...(facts.length ? [{ type: "FactSet", facts, spacing: "Medium" }] : []),
+            ...sectionBlocks,
+            ...(other.length ? [{ type: "TextBlock", text: other.join("\n"), wrap: true }] : []),
             {
               type: "TextBlock",
               text: "MiAsistencia360 · Monitor automático de REQ",
