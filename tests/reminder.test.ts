@@ -265,10 +265,17 @@ test("Teams card separates readable facts from comments and uses answered status
   const payload = buildTeamsPayload(
     "REQ respondida por el solicitante: REQ123\nTítulo: Seguimiento\nProyecto: Portal\nEstado del portal: En curso\n\nComentario:\nEl solicitante confirmó la respuesta.\n\nAbrir REQ: https://portal.example/req123",
     "https://portal.example/req123", [],
-  ) as { attachments: { content: { body: { type: string; text?: string; items?: { text: string }[]; facts?: { title: string; value: string }[] }[];
+  ) as { attachments: { content: { body: { type: string; style?: string; color?: string; text?: string; items?: { text: string }[]; facts?: { title: string; value: string }[] }[];
     actions: { title: string; url: string }[] } }[] };
   const card = payload.attachments[0].content;
-  assert.equal(card.body[0].items?.[0]?.text, "✓ REQ respondida");
+  assert.equal(card.body[0].style, "accent");
+  assert.equal(card.body[1].color, "Accent");
+  assert.equal(card.body[0].items?.[0]?.text, "REQ respondida");
+  const closed = buildTeamsPayload(
+    "REQ finalizada: REQ123\nResultado del cierre: Cierre aprobado", null, [],
+  ) as typeof payload;
+  assert.equal(closed.attachments[0].content.body[0].style, "good");
+  assert.equal(closed.attachments[0].content.body[1].color, "Good");
   assert.deepEqual(card.body.find((block) => block.type === "FactSet")?.facts, [
     { title: "Título", value: "Seguimiento" }, { title: "Proyecto", value: "Portal" },
     { title: "Estado del portal", value: "En curso" },
@@ -276,6 +283,19 @@ test("Teams card separates readable facts from comments and uses answered status
   assert.ok(card.body.some((block) => block.items?.some((item) => item.text?.includes("El solicitante confirmó la respuesta."))));
   assert.equal(card.actions[0].url, "https://portal.example/req123");
   assert.ok(!card.body.some((block) => block.text?.includes("Abrir REQ:")), "avoid repeating action link in body");
+});
+
+test("Teams cards add paragraph spacing between the lines of an Operations comment", () => {
+  const lines = ["Solución Dada:", "Buen día,", "Se aprobó el pull request.", "Cordialmente,", "Equipo de Operaciones."];
+  const payload = buildTeamsPayload(
+    `Nuevo comentario de Operaciones: REQ123\n\nComentario:\n${lines.join("\n")}`,
+    null, [],
+  ) as { attachments: { content: { body: { items?: { text: string; spacing?: string; wrap?: boolean }[] }[] } }[] };
+  const comment = payload.attachments[0].content.body.find((block) =>
+    block.items?.[0]?.text === "Mensaje de Operaciones");
+  assert.deepEqual(comment?.items?.[1], {
+    type: "TextBlock", text: lines.join("\n\n"), wrap: true, spacing: "Medium",
+  });
 });
 
 test("finalized Teams cards show a distinct outcome without treating unknown as successful", async () => {

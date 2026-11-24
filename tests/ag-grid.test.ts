@@ -8,15 +8,124 @@ import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { chromium } from "playwright";
 
+test("Teams settings keep saved URLs masked and offer adding or replacing a destination", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const saves: unknown[] = [];
+    const savedUrl = "https://team.webhook.office.com/current?sig=mock-secret";
+    let revealRequests = 0;
+    await page.route("http://grid.local/**", (route) => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === "/api/dashboard") return route.fulfill({ json: {
+        reqs: [], results: [], monitor: { running: false }, auth: {}, schedule: { allowed: true },
+        settings: { teamsWebhook: { count: 1 } },
+      } });
+      if (pathname === "/api/settings/teams-webhook") {
+        assert.equal(route.request().method(), "PUT");
+        saves.push(route.request().postDataJSON());
+        return route.fulfill({ json: { teamsWebhook: { count: 2 } } });
+      }
+      if (pathname === "/api/settings/teams-webhook/reveal") {
+        assert.equal(route.request().method(), "POST");
+        revealRequests++;
+        return route.fulfill({ json: { urls: [savedUrl] } });
+      }
+      const file = ({ "/": "web/index.html", "/app.js": "dist/app.js", "/styles.css": "web/styles.css",
+        "/ag-grid-community.min.js": "node_modules/ag-grid-community/dist/ag-grid-community.min.js" } as Record<string, string>)[pathname];
+      return file ? route.fulfill({ body: fs.readFileSync(file), contentType: pathname.endsWith(".js") ? "text/javascript" :
+        pathname.endsWith(".css") ? "text/css" : "text/html" }) : route.fulfill({ status: 404, body: "" });
+    });
+    await page.goto("http://grid.local/");
+    await page.getByRole("button", { name: "Configuración", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Configuración del monitoreo" });
+    const input = dialog.getByLabel("URL del webhook");
+    const slot = dialog.getByLabel("Destino", { exact: true });
+    const save = dialog.getByRole("button", { name: "Guardar destino" });
+    await dialog.getByText("1 de 10 destinos configurados").waitFor();
+    assert.equal(await input.getAttribute("type"), "password");
+    const fieldStyle = (el: Element) => {
+      const css = getComputedStyle(el);
+      return [css.padding, css.backgroundColor, css.borderRadius, css.borderColor];
+    };
+    assert.deepEqual(await slot.evaluate(fieldStyle), await input.evaluate(fieldStyle));
+    assert.equal(revealRequests, 0);
+    await dialog.getByRole("button", { name: "Mostrar URLs completas" }).click({ timeout: 2000 });
+    await dialog.getByText(savedUrl, { exact: true }).waitFor();
+    assert.equal(revealRequests, 1);
+    await dialog.getByRole("button", { name: "Cerrar" }).click();
+    await page.getByRole("button", { name: "Configuración", exact: true }).click();
+    assert.equal(await dialog.getByText(savedUrl, { exact: true }).count(), 0);
+    const url = "https://team.webhook.office.com/new?sig=mock-token";
+    await input.fill(url);
+    await save.click();
+    await dialog.getByText("2 de 10 destinos configurados").waitFor();
+    assert.equal(await input.inputValue(), "");
+    await slot.selectOption({ label: "Reemplazar destino 1" });
+    const replacement = "https://team.webhook.office.com/replacement?sig=mock-token";
+    await input.fill(replacement);
+    await save.click();
+    await page.getByText("Destino de Teams guardado", { exact: true }).waitFor();
+    await page.waitForFunction(() => document.querySelector<HTMLInputElement>("#teams-destination-url")?.value === "");
+    assert.deepEqual(saves, [{ slot: "append", url }, { slot: 0, url: replacement }]);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("the dashboard defaults to the newest created REQ for each microservice and request type", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const results = [
+      { req: "REQ101", microservices: ["Payments"], requestDetails: { requestType: "SSD" }, sentAt: "4/11/2026, 4:30 p. m." },
+      { req: "REQ102", microservices: ["payments", "shipping"], requestDetails: { requestType: "ssd" }, sentAt: "5/11/2026, 4:30 p. m." },
+      { req: "REQ103", microservices: ["shipping"], requestDetails: { requestType: "SSD" }, sentAt: "6/11/2026, 4:30 p. m." },
+      { req: "REQ104", microservices: ["payments"], requestDetails: { requestType: "SSD" } },
+      { req: "REQ105", microservices: [] },
+      { req: "REQ106", microservices: ["payments"], requestDetails: { requestType: "Análisis estático" }, sentAt: "3/11/2026, 4:30 p. m." },
+      { req: "REQ107", microservices: ["payments"], sentAt: "2/11/2026, 4:30 p. m." },
+    ];
+    await page.route("http://grid.local/**", (route) => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === "/api/dashboard") return route.fulfill({ json: {
+        reqs: results.map(({ req }) => req), results, monitor: { running: false }, auth: {}, schedule: { allowed: true },
+      } });
+      const file = ({ "/": "web/index.html", "/app.js": "dist/app.js", "/styles.css": "web/styles.css",
+        "/ag-grid-community.min.js": "node_modules/ag-grid-community/dist/ag-grid-community.min.js" } as Record<string, string>)[pathname];
+      return file ? route.fulfill({ body: fs.readFileSync(file), contentType: pathname.endsWith(".js") ? "text/javascript" :
+        pathname.endsWith(".css") ? "text/css" : "text/html" }) : route.fulfill({ status: 404, body: "" });
+    });
+    await page.goto("http://grid.local/");
+    const latest = page.getByRole("checkbox", { name: "Solo la última REQ por microservicio y tipo", exact: true });
+    assert.equal(await latest.isVisible(), false);
+    await page.locator("#advanced-filters > summary").click();
+    await latest.waitFor({ timeout: 2000 });
+    assert.equal(await latest.isChecked(), true);
+    const visibleReqs = () => page.locator("#req-grid .req-copy").allTextContents().then((reqs) => reqs.sort());
+    await page.getByRole("button", { name: "Quitar filtro: Fecha de revisión" }).click();
+    await page.getByText("Mostrando 6 de 7", { exact: true }).waitFor({ timeout: 2000 });
+    assert.deepEqual(await visibleReqs(), ["REQ102", "REQ103", "REQ104", "REQ105", "REQ106", "REQ107"]);
+    await latest.uncheck();
+    await page.getByText("Mostrando 7 de 7", { exact: true }).waitFor();
+    assert.deepEqual(await visibleReqs(), ["REQ101", "REQ102", "REQ103", "REQ104", "REQ105", "REQ106", "REQ107"]);
+    await latest.check();
+    await page.getByText("Mostrando 6 de 7", { exact: true }).waitFor();
+  } finally {
+    await browser.close();
+  }
+});
+
 test("dashboard filters, date ordering and blocked visibility preserve monitored REQs", async () => {
   const browser = await chromium.launch({ headless: true });
   try {
     const page = await browser.newPage();
+    await page.clock.install({ time: new Date("2026-11-14T03:30:00Z") }); // November 13 in Bogotá.
     const reqs = ["REQ101", "REQ102", "REQ103"];
     const results = [
-      { req: "REQ101", projectName: "Alpha", microservices: ["payments"], status: "Pending", requestDetails: { requestType: "Static" }, sentAt: "4/11/2026, 4:30 p. m.", checkedAt: "2026-11-12T12:00:00Z", requester: "Ana", comments: [{ author: "Ana", date: "4/11/2026, 3:00 p. m.", isResponse: false }], activeDeadline: { dueAt: "2026-11-20T12:00:00Z" }, conversationStatus: "Pendiente de respuesta" },
-      { req: "REQ102", projectName: "Beta", microservices: ["shipping"], status: "Completed", requestDetails: { requestType: "Validation" }, sentAt: "5/11/2026, 4:30 p. m.", checkedAt: "2026-11-11T12:00:00Z", latestOperationsComment: { author: "Ops", date: "5/11/2026, 2:00 p. m.", text: "Respuesta" }, activeDeadline: { dueAt: "2026-11-25T12:00:00Z" }, conversationStatus: "Finalizada" },
-      { req: "REQ103", projectName: null, microservices: ["payments", "analytics"], status: "Pending", requestDetails: { requestType: "Static" }, sentAt: null, checkedAt: "2026-11-13T12:00:00Z" },
+      { req: "REQ101", projectName: "Alpha", microservices: ["payments"], status: "Pending", requestDetails: { requestType: "Static" }, sentAt: "4/11/2026, 4:30 p. m.", checkedAt: "2026-11-12T12:00:00Z", requester: "Ana", comments: [{ author: "Ana", date: "4/11/2026, 3:00 p. m.", isResponse: false }], activeDeadline: { dueAt: "2026-11-15T12:00:00Z" }, conversationStatus: "Pendiente de respuesta" },
+      { req: "REQ102", projectName: "Beta", microservices: ["shipping"], status: "Completed", requestDetails: { requestType: "Validation" }, sentAt: "5/11/2026, 4:30 p. m.", checkedAt: "2026-11-13T12:00:00Z", latestOperationsComment: { author: "Ops", date: "12/11/2026, 2:00 p. m.", text: "Respuesta" }, activeDeadline: { dueAt: "2026-11-25T12:00:00Z" }, conversationStatus: "Finalizada" },
+      { req: "REQ103", projectName: null, microservices: ["payments", "analytics"], status: "Pending", requestDetails: { requestType: "Static" }, sentAt: "6/11/2026, 4:30 p. m.", checkedAt: "2026-11-14T02:30:00Z" }, // Still November 13 in Bogotá.
     ];
     await page.route("http://grid.local/**", (route) => {
       const pathname = new URL(route.request().url()).pathname;
@@ -31,9 +140,59 @@ test("dashboard filters, date ordering and blocked visibility preserve monitored
     await page.goto("http://grid.local/");
     const rows = page.locator("#req-grid .ag-center-cols-container .ag-row:visible");
     const firstRow = page.locator('#req-grid .ag-center-cols-container .ag-row[row-index="0"]');
-    assert.equal(await page.locator("#filter-blocked").inputValue(), "hide");
+    assert.equal(await page.locator("body").evaluate((el) => getComputedStyle(el).fontSize), "15px");
+    assert.equal(await page.locator("#req-grid .ag-header-cell-text").first().evaluate((el) => getComputedStyle(el).fontSize), "14px");
+    assert.equal(await page.locator("#req-grid .req-id-line .req-number").first().evaluate((el) => getComputedStyle(el).fontSize), "15px");
+    assert.equal(await page.locator("#filter-blocked").inputValue(), "all");
+    assert.equal(await page.locator("#filter-reviewed-date").inputValue(), "2026-11-13");
+    assert.equal(await page.locator("#filter-created-date").inputValue(), "");
     await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("2 de 3"));
-    assert.doesNotMatch(await rows.allInnerTexts().then((text) => text.join(" ")), /REQ102/);
+    assert.match(await rows.allInnerTexts().then((text) => text.join(" ")), /REQ102/);
+    assert.doesNotMatch(await rows.allInnerTexts().then((text) => text.join(" ")), /REQ101/);
+    await page.clock.fastForward("24:00:00");
+    await page.waitForFunction(() => document.querySelector<HTMLInputElement>("#filter-reviewed-date")?.value === "2026-11-14");
+    await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("0 de 3"));
+    await page.getByRole("button", { name: "Limpiar filtros" }).click();
+    assert.equal(await page.locator("#filter-reviewed-date").inputValue(), "");
+    await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("3 de 3"));
+    const copied: string[] = [];
+    await page.exposeFunction("recordClipboard", (text: string) => { copied.push(text); });
+    await page.evaluate(`Object.defineProperty(navigator, "clipboard", {
+      configurable: true, value: { writeText: (text) => window.recordClipboard(text) },
+    })`);
+    await page.getByRole("button", { name: "Copiar microservicio: payments", exact: true }).press("Enter", { timeout: 2000 });
+    await page.getByRole("button", { name: "Copiar microservicios: payments, analytics", exact: true }).click();
+    await page.getByRole("button", { name: "Copiar REQ101", exact: true }).click();
+    assert.deepEqual(copied, ["payments", "payments, analytics", "REQ101"]);
+    assert.equal(await page.locator('[data-triage="all"] output').innerText(), "3");
+    assert.equal(await page.locator('[data-triage="pending"] output').innerText(), "1");
+    await page.locator('[data-triage="pending"]').click();
+    await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("1 de 3"));
+    await page.getByRole("button", { name: "Quitar filtro: Pendientes de respuesta" }).click();
+    assert.equal(await page.locator('[data-triage="recent"] output').innerText(), "1");
+    await page.locator('[data-triage="recent"]').click();
+    await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("1 de 3"));
+    assert.match(await firstRow.innerText(), /REQ102/);
+    await page.getByRole("button", { name: "Quitar filtro: Respuesta reciente" }).click();
+    assert.equal(await page.locator('[data-triage="due"] output').innerText(), "1");
+    await page.locator('[data-triage="due"]').click();
+    await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("1 de 3"));
+    assert.match(await firstRow.innerText(), /Vence en menos de 24 horas/);
+    assert.equal(await firstRow.locator(".deadline-note.near svg").count(), 1);
+    assert.match(await firstRow.getAttribute("class") ?? "", /\breq-due-soon\b/);
+    await page.getByRole("button", { name: "Quitar filtro: Plazos en riesgo" }).click();
+    assert.equal(await rows.filter({ hasText: "REQ102" }).locator(".deadline-note.near").count(), 0);
+    await page.locator("#filter-search").fill("ship");
+    await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("1 de 3"));
+    assert.match(await rows.allInnerTexts().then((text) => text.join(" ")), /REQ102/);
+    await page.getByRole("button", { name: "Quitar filtro: Buscar" }).click();
+    await page.locator("#filter-portal").selectOption("Completed");
+    await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("1 de 3"));
+    await page.getByRole("button", { name: "Quitar filtro: Portal" }).click();
+    await page.locator("#filter-conversation").selectOption("Finalizada");
+    await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("1 de 3"));
+    await page.getByRole("button", { name: "Quitar filtro: Conversación" }).click();
+    await page.locator("#advanced-filters > summary").click();
     assert.equal(await page.locator("#sort-direction").count(), 0);
     assert.deepEqual(await page.locator("[data-date-order]").evaluateAll((buttons) =>
       buttons.map((button) => (button as HTMLElement).dataset.dateOrder)), ["project", "microservice", "date"]);
@@ -59,6 +218,10 @@ test("dashboard filters, date ordering and blocked visibility preserve monitored
     assert.deepEqual(controlStyles.map(({ arrowWidth, arrowHeight }) => [arrowWidth, arrowHeight]),
       Array.from({ length: 7 }, () => ["8px", "8px"]), "all filters use the same dropdown chevron");
     assert.ok(controlStyles.every(({ buttonInside }) => buttonInside), "sort controls stay within their fields");
+    for (const id of ["filter-reviewed-date", "filter-created-date"]) {
+      assert.equal(await page.locator(`#${id}`).getAttribute("type"), "date");
+      assert.equal(await page.locator(`#${id}`).evaluate((element) => element.getBoundingClientRect().height), controlStyles[0].height);
+    }
     await page.locator("#filter-blocked").selectOption("all");
     await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("3 de 3"));
     for (const [field, expected] of [
@@ -96,7 +259,7 @@ test("dashboard filters, date ordering and blocked visibility preserve monitored
       await page.locator(`#filter-${field}`).press("Escape");
     }
     await page.getByRole("button", { name: "Limpiar filtros" }).click();
-    assert.equal(await page.locator("#filter-blocked").inputValue(), "hide");
+    assert.equal(await page.locator("#filter-blocked").inputValue(), "all");
     await page.locator("#filter-microservice").click();
     assert.deepEqual(await page.locator('#filter-microservice-options [role="option"]').allInnerTexts(), ["analytics", "payments", "shipping"]);
     await page.locator("#filter-microservice").press("Escape");
@@ -115,7 +278,11 @@ test("dashboard filters, date ordering and blocked visibility preserve monitored
     }
     await page.getByRole("button", { name: "Limpiar filtros" }).click();
     await page.locator("#filter-blocked").selectOption("all");
-    assert.match(await firstRow.innerText(), /REQ102.*Enviado:\s+5\/11\/2026/s);
+    const lastRow = page.locator('#req-grid .ag-center-cols-container .ag-row[row-index="2"]');
+    await lastRow.getByRole("button", { name: "Ver detalles de REQ102" }).click();
+    await page.getByText("Seguimiento y plazos", { exact: true }).click();
+    assert.match(await page.locator("#req-details-dialog").innerText(), /Enviado\s+5\/11\/2026/);
+    await page.keyboard.press("Escape");
     const check = async (selector: string, value: string, expected: string) => {
       await page.locator(selector).fill(value);
       await page.waitForFunction((count) => document.querySelector("#filter-count")?.textContent?.includes(count), expected);
@@ -136,16 +303,29 @@ test("dashboard filters, date ordering and blocked visibility preserve monitored
     await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("2 de 3"));
     assert.doesNotMatch(await rows.allInnerTexts().then((text) => text.join(" ")), /REQ102/);
     await page.getByRole("button", { name: "Limpiar filtros" }).click();
-    assert.equal(await page.locator("#filter-blocked").inputValue(), "hide");
+    assert.equal(await page.locator("#filter-blocked").inputValue(), "all");
+    await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("3 de 3"));
+    await page.locator("#filter-reviewed-date").fill("2026-11-13");
     await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("2 de 3"));
+    assert.match(await rows.allInnerTexts().then((text) => text.join(" ")), /REQ102/);
+    await page.locator("#filter-created-date").fill("2026-11-05");
+    await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("1 de 3"));
+    assert.match(await firstRow.innerText(), /REQ102/);
+    await page.locator("#filter-reviewed-date").fill("2026-11-12");
+    await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("0 de 3"));
+    await page.getByRole("button", { name: "Limpiar filtros" }).click();
+    assert.equal(await page.locator("#filter-created-date").inputValue(), "");
+    assert.equal(await page.locator("#filter-reviewed-date").inputValue(), "");
+    await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("3 de 3"));
     await page.locator("#filter-blocked").selectOption("all");
     await page.locator("#sort-date").selectOption("checkedAt");
     await page.waitForFunction(() => document.querySelector('#req-grid .ag-center-cols-container .ag-row[row-index="0"]')?.textContent?.includes("REQ103"));
     assert.match(await firstRow.innerText(), /REQ103/);
     await page.locator("#sort-date").selectOption("sentAt");
-    await page.waitForFunction(() => document.querySelector('#req-grid .ag-center-cols-container .ag-row[row-index="0"]')?.textContent?.includes("REQ102"));
-    assert.match(await firstRow.innerText(), /REQ102/);
-    for (const [field, req] of [["requesterReply", "REQ101"], ["operationsReply", "REQ102"],
+    await firstRow.locator("[data-copy=REQ103]").waitFor();
+    await page.locator("#sort-date").selectOption("operationsReply");
+    await lastRow.locator("[data-copy=REQ102]").waitFor();
+    for (const [field, req] of [["requesterReply", "REQ101"],
       ["deadline", "REQ101"]]) {
       await page.locator("#sort-date").selectOption(field);
       await page.waitForFunction((expected) => document.querySelector('#req-grid .ag-center-cols-container .ag-row[row-index="0"]')?.textContent?.includes(expected), req);
@@ -159,15 +339,15 @@ test("dashboard filters, date ordering and blocked visibility preserve monitored
     assert.equal(await page.locator('[data-date-order="microservice"]').innerText(), "↑");
     assert.match(await firstRow.innerText(), /REQ101/, "microservice starts with its own direction");
     await page.locator('[data-date-order="project"]').click();
-    await page.waitForFunction(() => document.querySelector('#req-grid .ag-center-cols-container .ag-row[row-index="0"]')?.textContent?.includes("REQ102"));
+    await firstRow.locator("[data-copy=REQ103]").waitFor();
     assert.equal(await page.locator('[data-date-order="microservice"]').innerText(), "↑", "other order stays independent");
     await page.locator("#sort-date").selectOption("checkedAt");
     await page.waitForFunction(() => document.querySelector('#req-grid .ag-center-cols-container .ag-row[row-index="0"]')?.textContent?.includes("REQ103"));
     await page.locator('[data-date-order="date"]').click();
-    await page.waitForFunction(() => document.querySelector('#req-grid .ag-center-cols-container .ag-row[row-index="0"]')?.textContent?.includes("REQ102"));
+    await page.waitForFunction(() => document.querySelector('#req-grid .ag-center-cols-container .ag-row[row-index="0"]')?.textContent?.includes("REQ101"));
     assert.equal(await page.locator('[data-date-order="project"]').innerText(), "↓", "each date keeps its own direction");
     await page.locator("#sort-date").selectOption("sentAt");
-    await page.waitForFunction(() => document.querySelector('#req-grid .ag-center-cols-container .ag-row[row-index="0"]')?.textContent?.includes("REQ102"));
+    await firstRow.locator("[data-copy=REQ103]").waitFor();
     await page.locator('[data-date-order="project"]').click();
     await page.waitForFunction(() => document.querySelector('#req-grid .ag-center-cols-container .ag-row[row-index="0"]')?.textContent?.includes("REQ101"));
     await page.setViewportSize({ width: 390, height: 844 });
@@ -175,6 +355,31 @@ test("dashboard filters, date ordering and blocked visibility preserve monitored
     const mobileMenu = await page.locator("#filter-project-options").boundingBox();
     assert.ok(mobileMenu && mobileMenu.width <= 390 && mobileMenu.x >= 0 && mobileMenu.x + mobileMenu.width <= 390);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    assert.equal(await page.locator("#theme-button").count(), 0);
+    await page.evaluate(() => localStorage.setItem("req-workspace-theme", "light"));
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.reload();
+    assert.equal(await page.locator("html").evaluate((el) => getComputedStyle(el).colorScheme), "dark");
+    const settings = page.locator("#settings-dialog");
+    const lookup = page.locator("#lookup-dialog");
+    assert.equal(await settings.isVisible(), false, "closed settings must not render behind the workspace");
+    assert.equal(await lookup.isVisible(), false, "closed lookup must not render behind the workspace");
+    await page.getByRole("button", { name: "Agregar REQ" }).click();
+    await page.getByRole("dialog", { name: "Agregar REQ" }).waitFor();
+    await page.keyboard.press("Escape");
+    const gear = page.getByRole("button", { name: "Configuración", exact: true });
+    assert.equal((await gear.innerText()).trim(), "");
+    assert.equal(await gear.locator("svg").count(), 1);
+    assert.equal(await gear.evaluate((button) => button.previousElementSibling?.id), "credentials-button");
+    await gear.press("Enter");
+    await page.getByRole("dialog", { name: "Configuración del monitoreo" }).waitFor();
+    assert.equal(await lookup.isVisible(), false);
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Consulta directa" }).click();
+    await page.getByRole("dialog", { name: "Consulta directa" }).waitFor();
+    assert.equal(await settings.isVisible(), false);
+    await page.keyboard.press("Escape");
+    assert.equal(await lookup.isVisible(), false);
   } finally { await browser.close(); }
 });
 
@@ -257,28 +462,98 @@ test("Create REQ shows static-analysis instructions before the portal link", asy
     await page.getByRole("button", { name: "Crear REQ" }).click();
     const dialog = page.getByRole("dialog", { name: "Crear REQ" });
     await dialog.waitFor();
-    assert.equal(await dialog.getByText("Validación SSD").count(), 0);
+    const staticDownload = "Descargar script de análisis estático";
+    const ssdDownload = "Descargar script de SSD y Código";
+    const downloadButton = (name: string) => dialog.getByRole("button", { name, exact: true });
+    assert.equal(await downloadButton(staticDownload).count(), 0);
+    assert.equal(await downloadButton(ssdDownload).count(), 0);
+    const copyScript = dialog.getByRole("button", { name: "Copiar script", exact: true });
+    assert.equal(await copyScript.count(), 0);
+    async function assertScriptActions(guide: string, label: string, filename: string) {
+      const section = dialog.locator(guide).getByRole("region", { name: "Tampermonkey" });
+      const source = fs.readFileSync(`userscripts/${filename}`);
+      assert.equal(await copyScript.count(), 1);
+      await section.getByRole("button", { name: "Copiar script", exact: true }).click({ timeout: 2000 });
+      await section.getByRole("status").getByText("Script copiado", { exact: true }).waitFor({ timeout: 2000 });
+      assert.equal(await page.evaluate("window.copiedMessage"), source.toString("utf8"));
+      const [download] = await Promise.all([
+        page.waitForEvent("download", { timeout: 3000 }),
+        section.getByRole("button", { name: label, exact: true }).click({ timeout: 2000 }),
+      ]);
+      assert.equal(download.suggestedFilename(), filename);
+      assert.deepEqual(fs.readFileSync((await download.path())!), source);
+    }
+    assert.equal(await dialog.getByRole("button", { name: "Validación de SSD & Código" }).locator("svg[aria-hidden=true]").count(), 1);
     assert.equal(await dialog.getByText("Parámetros de configuración").isVisible(), false);
     assert.equal(await dialog.getByRole("link", { name: "Abrir formulario en MiAsistencia360" }).count(), 0);
+    await dialog.getByRole("button", { name: "Validación de SSD & Código" }).click();
+    assert.equal(await downloadButton(staticDownload).count(), 0);
+    await assertScriptActions("#ssd-guide", ssdDownload, "ssd-code-req.user.js");
+    await page.clock.setFixedTime(new Date("2026-11-20T16:59:00Z"));
+    await dialog.getByLabel("Nombre de microservicio").fill("example-api");
+    const organization = dialog.getByLabel("Organización de Azure");
+    await organization.selectOption("API MANAGEMENT", { timeout: 2000 });
+    await dialog.getByLabel("Código de pull request").fill("97785");
+    const projectField = dialog.getByLabel("Proyecto", { exact: true });
+    assert.equal(await projectField.inputValue({ timeout: 2000 }), "");
+    assert.equal(await projectField.getAttribute("required"), "");
+    assert.match(await dialog.locator("#ssd-guide").innerText(), /Adjuntá el HLS[\s\S]*avales de consumo a legados/);
+    assert.match(await dialog.locator("#ssd-guide").innerText(), /Tipo de Cliente\s+Cliente Interno/);
+    const technology = dialog.getByLabel("Tecnología de compilación");
+    assert.equal(await technology.inputValue({ timeout: 2000 }), "NestJS");
+    const ssd = dialog.locator("#ssd-description");
+    assert.match(await ssd.innerText(), /Url azure: https:\/\/dev\.azure\.com\/OrgClaroColombia\/API%20MANAGEMENT\/_git\/example-api/);
+    await organization.selectOption("SALESFORCE_MS");
+    assert.match(await ssd.innerText(), /\/SALESFORCE_MS\/_git\/example-api/);
+    await organization.selectOption("WHATSAPP");
+    await dialog.getByLabel("Nombre de microservicio").fill("example api");
+    assert.match(await ssd.innerText(), /\/WHATSAPP\/_git\/example%20api/);
+    await dialog.getByLabel("Nombre de microservicio").fill("example-api");
+    assert.match(await ssd.innerText(), /^Buenos días,\n/);
+    assert.match(await ssd.innerText(), /Nombre de microservicio: example-api\nTecnología de compilación: NestJS\n/);
+    assert.match(await ssd.innerText(), /Rama: qa\nCódigo de pullrequest: 97785\n\nProyecto:\s*$/);
+    assert.doesNotMatch(await ssd.innerText(), /Nota:/);
+    const notePreset = dialog.getByLabel("Nota predefinida");
+    await notePreset.selectOption("environment-only", { timeout: 2000 });
+    assert.match(await ssd.innerText(), /Nota: Solo se modificaron variables de entorno/);
+    await notePreset.selectOption("");
+    assert.doesNotMatch(await ssd.innerText(), /Nota:/);
+    await notePreset.selectOption("environment-only");
+    await projectField.fill("Proyecto de prueba");
+    assert.match(await ssd.innerText(), /Proyecto: Proyecto de prueba/);
+    await technology.selectOption("Go");
+    assert.match(await ssd.innerText(), /Tecnología de compilación: Go\n/);
+    await technology.selectOption("Quarkus");
+    await page.clock.setFixedTime(new Date("2026-11-20T17:00:00Z"));
+    await dialog.getByLabel("Nota (opcional)").fill("Revisar cambios recientes.");
+    await dialog.getByRole("button", { name: "Copiar descripción" }).click();
+    assert.match(await page.evaluate("window.copiedMessage"), /^Buenas tardes,[\s\S]*Tecnología de compilación: Quarkus\n[\s\S]*Proyecto: Proyecto de prueba\n\nNota: Solo se modificaron variables de entorno\.[^\n]*\nRevisar cambios recientes\.$/);
+    assert.equal(await dialog.getByRole("link", { name: "Abrir formulario SSD en MiAsistencia360" }).getAttribute("href"),
+      "https://miasistencia360-dwp.claro.com.co/dwp/app/#/srm/profile/SRGlbtarmdevapPFNGCDPEQKQ2WYY4/srm");
+    await dialog.getByRole("button", { name: "Volver a tipos de solicitud" }).click();
     await dialog.getByRole("button", { name: "Análisis de código estático" }).click();
+    assert.equal(await downloadButton(ssdDownload).count(), 0);
+    await assertScriptActions("#static-analysis-guide", staticDownload, "static-analysis-req.user.js");
     await dialog.getByText("Parámetros de configuración", { exact: true }).waitFor();
     assert.ok(await dialog.locator("#creation-message-title").evaluate((heading) =>
       !!(heading.compareDocumentPosition(document.querySelector("#creation-config-title")) & Node.DOCUMENT_POSITION_FOLLOWING)),
     "message and copy action should appear before the long configuration list");
     const expectedConfiguration = [
-      ["Sede", "1 - Trabajo desde Casa"],
       ["Tipo de Operación", "Transversal"],
       ["Servicio", "Análisis de código estático Checkmarx"],
       ["Tipo de Solicitud", "Solicitud análisis de código estático"],
+      ["Sede", "1 - Trabajo desde Casa"],
       ["Tipo de Cliente", "Cliente Interno"],
       ["Dirección IP del Equipo", "0"],
       ["Cantidad de Usuarios que Requieren la Solicitud", "1"],
     ];
+    const staticGuide = dialog.locator("#static-analysis-guide");
     await dialog.getByText("Todos los parámetros son obligatorios.", { exact: true }).waitFor();
-    assert.equal(await dialog.locator(".creation-config").getAttribute("aria-describedby"), "creation-config-required");
-    assert.deepEqual(await dialog.locator(".creation-config dt").allInnerTexts(),
+    assert.deepEqual(await staticGuide.locator(".creation-config").evaluateAll((groups) =>
+      groups.map((group) => group.getAttribute("aria-describedby"))), ["creation-config-required", "creation-config-required"]);
+    assert.deepEqual(await staticGuide.locator(".creation-config dt").allInnerTexts(),
       expectedConfiguration.map(([label]) => label));
-    assert.deepEqual(await dialog.locator(".creation-config dd").allInnerTexts(),
+    assert.deepEqual(await staticGuide.locator(".creation-config dd").allInnerTexts(),
       expectedConfiguration.map(([, value]) => value));
     const message = await dialog.locator(".creation-message").innerText();
     const expectedMessage = "Cordial saludo,\n\nSe solicita amablemente su colaboración con la validación de vulnerabilidad de los códigos compartidos en el siguiente adjunto, cualquier inquietud por favor comunicarse con,\n\nJuan Sebastian Mendez T.\njuan.mendez@vasscompany.com\nusuario de red:   46075453";
@@ -287,11 +562,13 @@ test("Create REQ shows static-analysis instructions before the portal link", asy
     assert.equal((await back.innerText()).trim(), "", "back button is an icon with an accessible name");
     assert.equal(await back.locator("svg").count(), 1);
     assert.ok(await back.evaluate((button) => button.getBoundingClientRect().width >= 44 && button.getBoundingClientRect().height >= 44));
-    assert.ok(await dialog.locator(".creation-config").evaluate((list) =>
-      list.getBoundingClientRect().height < 560 && list.scrollWidth <= list.clientWidth),
+    assert.ok(await staticGuide.locator(".creation-config").evaluateAll((lists) =>
+      lists.reduce((height, list) => height + list.getBoundingClientRect().height, 0) < 560 &&
+      lists.every((list) => list.scrollWidth <= list.clientWidth)),
     "configuration should be compact without horizontal overflow on mobile");
     await page.setViewportSize({ width: 1280, height: 900 });
-    assert.ok(await dialog.locator(".creation-config").evaluate((list) => list.getBoundingClientRect().height < 380),
+    assert.ok(await staticGuide.locator(".creation-config").evaluateAll((lists) =>
+      lists.reduce((height, list) => height + list.getBoundingClientRect().height, 0) < 380),
       "configuration should remain compact on desktop");
     await page.setViewportSize({ width: 390, height: 844 });
     assert.equal(await page.evaluate(() => typeof navigator.clipboard?.writeText), "function");
@@ -355,6 +632,7 @@ test("Operations conversation message fills its card without losing inner quotes
         pathname.endsWith(".css") ? "text/css" : "text/html" }) : route.fulfill({ status: 404, body: "" });
     });
     await page.goto("http://grid.local/");
+    await page.getByRole("button", { name: "Limpiar filtros" }).click();
     await page.locator("#req-grid [data-details=REQ001]").click();
     const message = page.locator("#req-details-dialog .operations-message");
     await message.waitFor();
@@ -374,7 +652,51 @@ test("Operations conversation message fills its card without losing inner quotes
   }
 });
 
-test("unlocked Operations replies stay first across date sorts, filters, and pages", async () => {
+test("stored conversation links and attachments remain safe and use the existing download action", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const url = "https://portal.invalid/files/report.pdf";
+    const payloads: unknown[] = [];
+    await page.route("http://grid.local/**", (route) => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === "/api/dashboard") return route.fulfill({ json: {
+        reqs: ["REQ001"], results: [{ req: "REQ001", comments: [{
+          author: "Operations", isResponse: true, text: "See https://example.invalid/notes. <b>plain text</b>\njavascript:alert(1)",
+          attachments: [{ name: "report.pdf", size: "42 KB", url },
+            { name: "invalid.html", url: "javascript:alert(1)" }],
+        }] }], monitor: { running: false }, auth: {}, schedule: { allowed: true },
+      } });
+      if (pathname === "/api/attachments/download") {
+        payloads.push(route.request().postDataJSON());
+        return route.fulfill({ body: "synthetic attachment", contentType: "application/pdf" });
+      }
+      const file = ({ "/": "web/index.html", "/app.js": "dist/app.js", "/styles.css": "web/styles.css",
+        "/ag-grid-community.min.js": "node_modules/ag-grid-community/dist/ag-grid-community.min.js" } as Record<string, string>)[pathname];
+      return file ? route.fulfill({ body: fs.readFileSync(file), contentType: pathname.endsWith(".js") ? "text/javascript" :
+        pathname.endsWith(".css") ? "text/css" : "text/html" }) : route.fulfill({ status: 404 });
+    });
+    await page.goto("http://grid.local/");
+    await page.getByRole("button", { name: "Limpiar filtros" }).click();
+    await page.getByRole("button", { name: "Ver detalles de REQ001" }).click();
+    const dialog = page.getByRole("dialog", { name: "Información de la REQ" });
+    const message = dialog.locator(".operations-message");
+    assert.equal(await message.locator("a").getAttribute("href"), "https://example.invalid/notes");
+    assert.match(await message.innerText(), /<b>plain text<\/b>/);
+    assert.equal(await message.locator("b").count(), 0);
+    await dialog.getByText("Archivos adjuntos (2)", { exact: true }).click();
+    const files = dialog.locator("details[open]");
+    assert.match(await files.innerText(), /report\.pdf\s+42 KB/);
+    assert.equal(await files.getByRole("button").count(), 1, "invalid URLs are displayed without a download action");
+    const [download] = await Promise.all([page.waitForEvent("download"), files.getByRole("button").click()]);
+    assert.equal(download.suggestedFilename(), "report.pdf");
+    assert.deepEqual(payloads, [{ url }]);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("Operations replies stay first and blocked REQs stay last across sorts, filters, and pages", async () => {
   const browser = await chromium.launch({ headless: true });
   try {
     const page = await browser.newPage();
@@ -394,24 +716,40 @@ test("unlocked Operations replies stay first across date sorts, filters, and pag
         pathname.endsWith(".css") ? "text/css" : "text/html" }) : route.fulfill({ status: 404, body: "" });
     });
     await page.goto("http://grid.local/");
+    await page.getByRole("button", { name: "Limpiar filtros" }).click();
+    await page.locator("#advanced-filters > summary").click();
+    await page.locator("#filter-blocked").selectOption("hide");
     await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("11 de 12"));
     const visibleReqs = () => page.locator("#req-grid .ag-center-cols-container .ag-row:visible").evaluateAll((rows) =>
       rows.map((row) => ({ index: Number(row.getAttribute("row-index")), req: row.querySelector(".req-copy")?.textContent?.trim() }))
         .sort((a, b) => a.index - b.index).map(({ req }) => req));
+    await page.getByRole("combobox", { name: "Page Size" }).click();
+    await page.getByRole("option", { name: "10", exact: true }).click();
     assert.deepEqual((await visibleReqs()).slice(0, 2), ["REQ002", "REQ001"]);
     await page.getByRole("button", { name: "Next Page" }).click();
     assert.deepEqual(await visibleReqs(), ["REQ003"], "replies occupy the first page before pagination");
     await page.getByRole("button", { name: "Previous Page" }).click();
+    await page.waitForFunction(() => document.querySelector("#req-grid .ag-paging-row-summary-panel")?.textContent?.includes("1 a 10"));
     await page.locator("#filter-blocked").selectOption("all");
     await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("12 de 12"));
+    await page.locator('#req-grid .ag-center-cols-container .ag-row[row-index="2"] .req-copy').waitFor();
     assert.deepEqual((await visibleReqs()).slice(0, 2), ["REQ002", "REQ001"],
       "a locked reply must not be promoted");
-    assert.equal((await visibleReqs())[2], "REQ012", "non-priority rows retain the selected date order");
+    assert.equal((await visibleReqs())[2], "REQ011", "unblocked rows without a reply keep their date order");
+    await page.getByRole("button", { name: "Next Page" }).click();
+    await page.locator('#req-grid .ag-center-cols-container .ag-row[row-index="11"] .req-copy').waitFor();
+    assert.deepEqual(await visibleReqs(), ["REQ003", "REQ012"], "blocked rows follow all unblocked rows before pagination");
+    await page.getByRole("button", { name: "Previous Page" }).click();
     await page.locator('[data-date-order="date"]').click();
     await page.waitForFunction(() => document.querySelector('#req-grid .ag-center-cols-container .ag-row[row-index="0"]')?.textContent?.includes("REQ001"));
     assert.deepEqual((await visibleReqs()).slice(0, 2), ["REQ001", "REQ002"],
       "ascending date changes order within the priority group");
-    await page.locator('#req-grid .ag-header-cell-text').filter({ hasText: "Proyecto / Microservicio / REQ" }).click();
+    await page.locator("#filter-blocked").selectOption("only");
+    await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("1 de 12"));
+    assert.deepEqual(await visibleReqs(), ["REQ012"], "the blocked-only filter still works");
+    await page.locator("#filter-blocked").selectOption("all");
+    await page.locator('#req-grid .ag-center-cols-container .ag-row[row-index="1"] .req-copy').waitFor();
+    await page.locator('#req-grid .ag-header-cell-text').filter({ hasText: "REQ / Microservicio" }).click();
     assert.deepEqual((await visibleReqs()).slice(0, 2), ["REQ001", "REQ002"],
       "column sorting must also keep unlocked replies first");
     await page.locator("#filter-req").fill("REQ011");
@@ -426,7 +764,7 @@ test("AG Grid sorts and pages REQs without losing row actions or literal status"
   const browser = await chromium.launch({ headless: true });
   try {
     const page = await browser.newPage();
-    const reqs = Array.from({ length: 13 }, (_, index) => `REQ${String(index + 1).padStart(3, "0")}`);
+    const reqs = Array.from({ length: 18 }, (_, index) => `REQ${String(index + 1).padStart(3, "0")}`);
     const results = reqs.map((req, index) => ({ req, status: index === 0 ? "Pending" : "Finalizada",
       conversationStatus: index === 0 ? "Respondida" : "Finalizada",
       latestOperationsComment: index === 0 ? { author: "Operations", date: null, text: "Review", attachments: [] } : null,
@@ -447,20 +785,22 @@ test("AG Grid sorts and pages REQs without losing row actions or literal status"
       await route.fulfill({ body: fs.readFileSync(file), contentType: pathname.endsWith(".js") ? "text/javascript" : pathname.endsWith(".css") ? "text/css" : "text/html" });
     });
     await page.goto("http://grid.local/");
+    await page.getByRole("button", { name: "Limpiar filtros" }).click();
     await page.locator("#req-grid .ag-center-cols-container .ag-row").first().waitFor();
-    assert.match(await page.locator("#req-grid .ag-paging-row-summary-panel").innerText(), /1 a 10 de 13/);
+    assert.match(await page.locator("#req-grid .ag-paging-row-summary-panel").innerText(), /1 a 15 de 18/);
     assert.equal(await page.locator('#req-grid .ag-header-cell[col-id="detail"]').count(), 0);
-    await page.locator("#req-grid .ag-header-cell-text", { hasText: "Proyecto / Microservicio / REQ" }).click();
+    await page.locator("#req-grid .ag-header-cell-text", { hasText: "REQ / Microservicio" }).click();
     await page.locator("#req-grid").getByText("REQ001", { exact: true }).first().waitFor();
-    assert.equal(await page.locator('#req-grid .ag-row', { hasText: "REQ001" }).locator('.req-identity .req-title').innerText(), "Synthetic 1");
+    assert.equal(await page.locator('#req-grid .ag-row', { hasText: "REQ001" }).locator('.req-identity .req-service').innerText(), "Synthetic 1");
     assert.equal(await page.locator("#req-grid .portal-status.warning").count(), 1);
-    assert.equal(await page.locator("#req-grid .requester-replied").count(), 1);
-    assert.equal(await page.locator("#req-grid .requester-replied").innerText(), "Ya respondiste");
-    assert.match(await page.locator("#req-grid .ag-row", { has: page.locator(".portal-status.warning") })
-      .locator(".conversation-status").innerText(), /Respondida/);
+    const pendingPortalRow = page.locator("#req-grid .ag-row", { has: page.locator(".portal-status.warning") });
+    assert.equal(await pendingPortalRow.locator(".conversation-status").innerText(), "Ya respondiste");
+    assert.equal(await pendingPortalRow.locator('[col-id="conversationStatus"]').innerText(), "Ya respondiste");
     await page.locator("#req-grid [data-details=REQ001]").click();
     assert.equal(await page.locator("#req-grid [data-details=REQ001] span").count(), 0);
     await page.locator("#req-details-dialog[open]").waitFor();
+    assert.equal(await page.locator("#req-details-dialog").evaluate((dialog) => Math.round(dialog.getBoundingClientRect().right)), 1280);
+    await page.getByText("Descripción e instrucciones", { exact: true }).click();
     await page.getByText("Synthetic details", { exact: true }).waitFor();
     assert.equal(await page.locator("#req-grid [data-query=REQ001]").count(), 1);
     assert.equal(await page.locator("#req-grid [data-delete=REQ001]").count(), 1);
@@ -476,7 +816,8 @@ test("AG Grid sorts and pages REQs without losing row actions or literal status"
       container.scrollLeft = container.scrollWidth;
       return { available: container.scrollWidth > container.clientWidth, moved: container.scrollLeft > 0 };
     });
-    assert.equal(mobileScroll.available && mobileScroll.moved, true, "columns must remain reachable by horizontal scrolling");
+    assert.equal(mobileScroll.available, false, "mobile rows adapt instead of forcing a horizontal scroll");
+    assert.equal(await page.locator(".compact-row-meta").first().isVisible(), true);
     await page.setViewportSize({ width: 1280, height: 800 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
     const completed = { startedAt: "run-1", running: false, finishedAt: "2026-11-05T15:00:00Z", exitCode: 0 };
@@ -488,9 +829,94 @@ test("AG Grid sorts and pages REQs without losing row actions or literal status"
       null, { timeout: 20_000 });
     await page.locator("#req-grid .ag-header-cell[col-id=status] .ag-header-cell-filter-button").click();
     await page.locator('.ag-popup input[aria-label="Filter Value"]').fill("Pending");
-    await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("1 de 13"));
+    await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("1 de 18"));
     assert.equal(await page.locator("#req-grid .ag-center-cols-container .ag-row:visible").count(), 1);
     assert.equal(await page.locator("#req-grid .ag-center-cols-container .ag-row:visible").first().innerText().then((s) => s.includes("REQ001")), true);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("row actions link directly to recorded Azure pull requests beside the portal", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const portal = "https://portal.example/requests/REQ001";
+    const azure = [
+      "https://dev.azure.com/example/API%20MANAGEMENT/_git/example-api/pullrequest/97785",
+      "https://example.visualstudio.com/project/_git/service/pullrequest/12",
+    ];
+    await page.route("http://grid.local/**", (route) => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === "/api/dashboard") return route.fulfill({ json: {
+        reqs: ["REQ001", "REQ002", "REQ003", "REQ004"], monitor: { running: false }, auth: {}, schedule: { allowed: true },
+        results: [
+          { req: "REQ001", detailUrl: portal, pullRequestUrls: [...azure, azure[0], "https://dev.azure.com.evil.example/pullrequest/5", "javascript:alert(1)"] },
+          { req: "REQ002", detailUrl: "https://portal.example/requests/REQ002" },
+          { req: "REQ003", detailUrl: portal, description: "Url azure: https://dev.azure.com/example/API%20MANAGEMENT/_git/example-api\nCódigo de pullrequest: 97785" },
+          { req: "REQ004", detailUrl: portal, description: "Url azure: https://dev.azure.com/example/API%20MANAGEMENT/_git/example-api\nCódigo de pullrequest: 97785\nCódigo de pullrequest: 123" },
+        ],
+      } });
+      const file = ({ "/": "web/index.html", "/app.js": "dist/app.js", "/styles.css": "web/styles.css",
+        "/ag-grid-community.min.js": "node_modules/ag-grid-community/dist/ag-grid-community.min.js" } as Record<string, string>)[pathname];
+      return file ? route.fulfill({ body: fs.readFileSync(file), contentType: pathname.endsWith(".js") ? "text/javascript" :
+        pathname.endsWith(".css") ? "text/css" : "text/html" }) : route.fulfill({ status: 404, body: "" });
+    });
+    await page.goto("http://grid.local/");
+    await page.getByRole("button", { name: "Limpiar filtros" }).click();
+    await page.getByRole("button", { name: "Más acciones para REQ001" }).click();
+    const menu = page.locator("#actions-REQ001");
+    const links = await menu.getByRole("link").evaluateAll((items) => items.map((item) =>
+      [item.getAttribute("href"), item.getAttribute("target"), item.getAttribute("rel")]));
+    assert.deepEqual(links, [portal, ...azure].map((url) => [url, "_blank", "noopener noreferrer"]));
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Más acciones para REQ002" }).click();
+    assert.equal(await page.locator("#actions-REQ002").getByRole("link", { name: "Abrir REQ002 en MiAsistencia360" }).count(), 1);
+    assert.equal(await page.locator("#actions-REQ002").getByRole("link", { name: "Abrir pull request", exact: true }).count(), 0);
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Más acciones para REQ003" }).click();
+    const derived = page.locator("#actions-REQ003").getByRole("link", { name: "Abrir pull request", exact: true });
+    assert.equal(await derived.getAttribute("href", { timeout: 2000 }), azure[0]);
+    assert.equal((await derived.innerText()).trim(), "Abrir pull request");
+    assert.equal(await page.locator("#actions-REQ003").getByRole("button", { name: "Editar enlace del PR" }).count(), 0);
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Ver detalles de REQ003" }).click();
+    const info = page.getByRole("dialog", { name: "Información de la REQ" });
+    const editLink = info.getByRole("button", { name: "Editar enlace del PR" });
+    assert.equal(await editLink.count(), 0);
+    await info.getByText("Datos de la solicitud", { exact: true }).click();
+    assert.equal(await editLink.evaluate((button) => button.closest("details")?.querySelector("summary")?.textContent), "Datos de la solicitud");
+    await editLink.click({ timeout: 2000 });
+    const editor = page.getByRole("dialog", { name: "Editar enlace del pull request" });
+    assert.deepEqual(await page.locator("dialog").evaluateAll((dialogs) =>
+      [...new Set(dialogs.map((dialog) => dialog.getAttribute("closedby")))]), ["any"]);
+    await page.mouse.click(2, 12);
+    await editor.waitFor({ state: "hidden", timeout: 2000 });
+    assert.equal(await info.isVisible(), true);
+    await editLink.click();
+    const urls = editor.getByLabel("URLs de pull requests");
+    assert.equal(await urls.inputValue(), azure[0]);
+    await urls.fill("https://dev.azure.com.evil.example/pullrequest/5");
+    await editor.getByRole("button", { name: "Guardar enlaces" }).click();
+    await editor.getByRole("alert").getByText(/Azure DevOps/).waitFor();
+    const corrected = azure[0].replace("97785", "123");
+    await urls.fill(corrected);
+    await editor.getByRole("button", { name: "Guardar enlaces" }).click();
+    assert.equal(await editor.count(), 0);
+    assert.equal(await info.isVisible(), true);
+    const bounds = await info.boundingBox();
+    assert.ok(bounds && bounds.x > 1);
+    await page.mouse.click(bounds.x + 3, bounds.y + 3);
+    assert.equal(await info.isVisible(), true);
+    await page.mouse.click(bounds.x - 2, bounds.y + 12);
+    await info.waitFor({ state: "hidden", timeout: 2000 });
+    await page.reload();
+    await page.getByRole("button", { name: "Limpiar filtros" }).click();
+    await page.getByRole("button", { name: "Más acciones para REQ003" }).click();
+    assert.equal(await derived.getAttribute("href"), corrected);
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Más acciones para REQ004" }).click();
+    assert.equal(await page.locator("#actions-REQ004").getByRole("link", { name: "Abrir pull request", exact: true }).count(), 0);
   } finally {
     await browser.close();
   }
@@ -525,14 +951,17 @@ test("query arrows and monitor buttons show busy feedback until their work finis
         pathname.endsWith(".css") ? "text/css" : "text/html" }) : route.fulfill({ status: 404, body: "" });
     });
     await page.goto("http://grid.local/");
+    await page.getByRole("button", { name: "Limpiar filtros" }).click();
+    await page.getByRole("button", { name: "Más acciones para REQ001" }).click();
     const query = page.locator("#req-grid [data-query=REQ001]");
     await query.click();
     await page.waitForFunction(() => Boolean(document.querySelector("#req-grid [data-query=REQ001][aria-busy=true]")));
-    assert.equal(await query.locator("svg").evaluate((icon) => getComputedStyle(icon).animationName), "spin");
+    assert.equal(await page.locator("#query-form button").getAttribute("aria-busy"), "true");
     await page.emulateMedia({ reducedMotion: "reduce" });
-    assert.equal(await query.locator("svg").evaluate((icon) => getComputedStyle(icon).animationName), "none");
+    assert.equal(await page.locator("#query-form button").evaluate((button) => getComputedStyle(button, "::after").animationDuration), "1e-05s");
     finishQuery?.();
     await page.waitForFunction(() => !document.querySelector("#req-grid [data-query=REQ001][aria-busy=true]"));
+    await page.keyboard.press("Escape");
 
     const run = page.locator("#run-all-button");
     await run.click();
@@ -542,6 +971,7 @@ test("query arrows and monitor buttons show busy feedback until their work finis
     assert.equal(await run.getAttribute("aria-busy"), "true", "busy feedback persists throughout the monitor run");
     activeTask = null;
     await page.reload();
+    await page.getByRole("button", { name: "Limpiar filtros" }).click();
     await page.waitForFunction(() => document.querySelector("#run-all-button")?.getAttribute("aria-busy") !== "true");
   } finally {
     finishQuery?.();
@@ -591,13 +1021,14 @@ test("the served AG Grid keeps columns aligned under the application's CSP", asy
       monitor: { running: false }, auth: {}, schedule: { allowed: false },
     } }));
     await page.goto(origin);
+    await page.getByRole("button", { name: "Limpiar filtros" }).click();
     const row = page.locator("#req-grid .ag-center-cols-container .ag-row").first();
     await row.waitFor();
     const positions = await row.locator(".ag-cell").evaluateAll((cells) => cells.map((cell) => {
       const rect = cell.getBoundingClientRect();
       return { left: rect.left, top: rect.top, position: getComputedStyle(cell).position };
     }));
-    assert.equal(positions.length, 4, "center columns exclude the pinned selection cell and removed Detail column");
+    assert.equal(positions.length, 6, "center columns separate conversation, portal, deadline and activity");
     assert.ok(positions.every((cell) => cell.position === "absolute" && cell.top === positions[0].top));
     assert.ok(positions[1].left > positions[0].left, "columns must be beside each other, not stacked");
     assert.equal(await page.locator("#req-grid style:not([nonce])").count(), 0);

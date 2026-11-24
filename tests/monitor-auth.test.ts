@@ -1,9 +1,52 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { stripTypeScriptTypes } from "node:module";
 import { test } from "node:test";
 import vm from "node:vm";
-import { monitorAuthErrorDetector } from "../monitor-auth.ts";
+import * as monitorAuth from "../monitor-auth.ts";
+import { buildTeamsPayload } from "../monitor-req.ts";
+const { monitorAuthErrorDetector } = monitorAuth;
+
+test("Teams access warning is sent once per saved session and survives a monitor restart", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "req-access-warning-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const marker = path.join(directory, "warning");
+  let sends = 0;
+  const send = async () => { sends++; };
+  const notify = monitorAuth.createAccessWarning(marker, send);
+  const session = path.join(directory, "session");
+  const missing = monitorAuth.savedSessionVersion(session);
+  await Promise.all([notify(missing), notify(missing)]);
+  await monitorAuth.createAccessWarning(marker, send)(missing);
+  assert.equal(sends, 1);
+  fs.writeFileSync(session, "synthetic session");
+  const renewed = monitorAuth.savedSessionVersion(session);
+  await monitorAuth.createAccessWarning(marker, send)(renewed);
+  assert.equal(sends, 2);
+  assert.equal(fs.readFileSync(marker, "utf8"), renewed);
+  assert.equal(fs.statSync(marker).mode & 0o777, 0o600);
+});
+
+test("access warning card does not offer an unrelated REQ link", () => {
+  const card = JSON.stringify(buildTeamsPayload("Mi Asistencia 360: renová la sesión\nAbrí el tablero.", null, []));
+  assert.match(card, /renová la sesión/);
+  assert.doesNotMatch(card, /Abrir REQ/);
+  assert.match(JSON.stringify(buildTeamsPayload("REQ101", "https://portal.example/req101", [])), /Abrir REQ/);
+});
+
+test("Teams access warning retries after a rejected send", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "req-access-warning-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const marker = path.join(directory, "warning");
+  const notify = monitorAuth.createAccessWarning(marker, async () => { throw new Error("failure"); });
+  await assert.rejects(notify("session-1"), /failure/);
+  assert.equal(fs.existsSync(marker), false);
+  let sends = 0;
+  await monitorAuth.createAccessWarning(marker, async () => { sends++; })("session-1");
+  assert.equal(sends, 1);
+});
 
 test("monitor access failures are detected across stderr chunks", () => {
   let prompts = 0;
