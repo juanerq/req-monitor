@@ -15,7 +15,7 @@ export function microservicesFromStaticAnalysisAttachments(input: {
   for (const attachment of input.attachments) {
     const filename = attachment.name?.trim();
     if (!filename || filename.length > 160 || /[\\/]/.test(filename)) continue;
-    const match = filename.match(/^([\p{L}][\p{L}\p{N}_.-]{1,99})\.(?:tar\.gz|7z|zip|rar)$/iu);
+    const match = filename.match(/^([\p{L}][\p{L}\p{N}_.-]{1,99})(?: [0-9]+)?\.(?:tar\.gz|7z|zip|rar)$/iu);
     if (!match) continue;
     const name = match[1];
     if (/^(?:source|codigo|código|code|codebase|fuente|archivos?|adjunto|documento|evidencia|reporte|informe|analisis|análisis|resultados?|scan|repositorio|repository|package|packages|bundle|artifact|artefacto)(?:[_.-].*)?$|^REQ\d+$/iu.test(name)) continue;
