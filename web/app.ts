@@ -725,7 +725,12 @@ const gridOptions = {
           ? `<button class="req-service service-copy" data-copy="${services}" type="button" aria-label="${serviceLabel}: ${services}" title="${serviceLabel}: ${services}"><span>${services}</span>${actionIcon("copy")}</button>`
           : `<span class="req-service" title="${escapeHtml(data.detail)}">${escapeHtml(data.detail)}</span>`;
         return `<div class="req-identity"><div class="req-id-line"><button class="req-number req-copy" data-copy="${escapeHtml(data.req)}" type="button" aria-label="Copiar ${escapeHtml(data.req)}" title="Copiar número de REQ">${escapeHtml(data.req)}</button>${data.locked ? `<span class="locked-mark" role="img" aria-label="Bloqueada" title="Bloqueada">${actionIcon("lock")}</span>` : ""}</div>${service}<span class="req-title" title="${escapeHtml(metadata)}">${escapeHtml(metadata)}</span>
-        ${narrowGrid?.matches ? `<div class="compact-row-meta">${conversationCell(data)}${portalCell(data)}${deadlineCell(data)}${activityCell(data)}</div>` : ""}</div>`;
+        ${narrowGrid?.matches ? `<div class="compact-row-meta">
+          <div><span class="compact-field-label">Conversación</span>${conversationCell(data)}</div>
+          <div><span class="compact-field-label">Portal</span>${portalCell(data)}</div>
+          <div><span class="compact-field-label">Plazo</span>${deadlineCell(data)}</div>
+          <div><span class="compact-field-label">Última actividad</span>${activityCell(data)}</div>
+        </div>` : ""}</div>`;
       } },
     { headerName: "Conversación", field: "conversationStatus", hide: narrowGrid?.matches, minWidth: 168, flex: 1.2,
       cellRenderer: ({ data }) => data ? conversationCell(data) : "" },
@@ -1047,7 +1052,7 @@ function renderStoredDetails(result) {
     ["Tipo de cliente", result?.requestDetails?.clientType],
   ];
   const requesterFields = [
-    ["Solicitante", result?.requester],
+    ["Solicitante", result?.requester, "person-name"],
     ["ID de usuario", result?.requesterUserId],
     ["Correo electrónico", result?.requesterEmail],
     ["Teléfono", result?.requesterPhone],
@@ -1058,7 +1063,7 @@ function renderStoredDetails(result) {
     ["Última revisión", result?.checkedAt ? formatDate(result.checkedAt) : null],
     ["Última respuesta del usuario", latestRequesterReplyTime(result)],
     ["Última respuesta de Operaciones", latestOperationsReplyTime(result)],
-    ...(reviewer ? [["Revisor de Operaciones", reviewer]] : []),
+    ...(reviewer ? [["Revisor de Operaciones", reviewer, "person-name"]] : []),
     [result?.estimatedDeadlineDate ? "Plazo estimado" : "Plazo indicado", statedDeadline(result)],
     ...(typeof result?.error === "string" && result.error.trim()
       ? [["Error de consulta", webError(result.error)]] : []),
@@ -1068,7 +1073,7 @@ function renderStoredDetails(result) {
     : "";
   const detailsSection = (heading, fields, extraFields = "") => `<details class="details-section details-disclosure">
     <summary>${heading}</summary>
-    <dl class="result-grid">${fields.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(available(value))}</dd></div>`).join("")}${extraFields}</dl>
+    <dl class="result-grid">${fields.map(([label, value, role]) => `<div${role === "person-name" ? ' class="person-field"' : ""}><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(available(value))}</dd></div>`).join("")}${extraFields}</dl>
   </details>`;
   const service = result?.microservices?.filter(Boolean).join(", ") || result?.title;
   const project = result?.projectName?.trim() || inferred;
@@ -1087,8 +1092,8 @@ function renderStoredDetails(result) {
       ${summaryBits.length ? `<p>${escapeHtml(summaryBits.join(" · "))}</p>` : ""}
       <div class="details-badges"><span class="badge ${statusClass(result?.conversationStatus)}">${escapeHtml(available(result?.conversationStatus))}</span><span class="badge portal-status ${portalStatusTone(result)}">Portal: ${escapeHtml(portalStatusLabel(result))}</span>${closureBadge(result)}</div>
       <dl class="detail-highlights">
-        <div><dt>Plazo</dt><dd>${escapeHtml(statedDeadline(result))}</dd>${alert ? `<span class="deadline-note ${signal}">${escapeHtml(alert)}</span>` : ""}</div>
-        <div><dt>Última actividad</dt><dd>${escapeHtml(activity.label)}</dd>${activity.author ? `<span class="activity-author">${escapeHtml(activity.author)}</span>` : ""}</div>
+        <div><dt>Plazo</dt><dd>${escapeHtml(statedDeadline(result))}${alert ? `<span class="deadline-note ${signal}">${escapeHtml(alert)}</span>` : ""}</dd></div>
+        <div><dt>Última actividad</dt><dd>${escapeHtml(activity.label)}${activity.author ? `<span class="activity-author">${escapeHtml(activity.author)}</span>` : ""}</dd></div>
       </dl>
     </div>
     <details class="details-section details-disclosure">

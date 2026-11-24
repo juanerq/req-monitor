@@ -8,6 +8,110 @@ import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { chromium } from "playwright";
 
+test("typographic hierarchy and REQ details reflow across desktop, tablet and touch widths", async () => {
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 1366, height: 768 }, hasTouch: true });
+    const page = await context.newPage();
+    await page.addInitScript("globalThis.__name = (target) => target");
+    const req = "REQ000008122135";
+    const service = `MS${"LongServiceName".repeat(7)}`;
+    const reviewer = "Reviewer with an intentionally long name";
+    const filename = `Attachment-${"LongFilename".repeat(12)}.zip`;
+    const link = `https://example.test/${"long-link".repeat(22)}`;
+    const comment = { author: reviewer, date: "24/11/2026, 2:33 p. m.", isResponse: true,
+      text: `First paragraph for review.\n\nSecond paragraph with ${link}`,
+      attachments: [{ name: filename, url: "https://example.test/file.zip" }] };
+    const results = Array.from({ length: 26 }, (_, i) => ({
+      req: i === 0 ? req : `REQ${i + 100000000000}`, microservices: [i === 0 ? service : `Service${i}`],
+      projectName: "Application project", status: "Pendiente", conversationStatus: "Pendiente de respuesta",
+      checkedAt: new Date().toISOString(), sentAt: "24/11/2026, 2:00 p. m.",
+      activeDeadline: { dueAt: new Date(Date.now() + (i % 2 ? -1 : 1) * 3600000).toISOString() },
+      latestOperationsComment: comment, comments: [comment],
+    }));
+    const assets: Record<string, string> = { "/": "web/index.html", "/app.js": "dist/app.js",
+      "/styles.css": "web/styles.css", "/ag-grid-community.min.js": "node_modules/ag-grid-community/dist/ag-grid-community.min.js" };
+    await page.route("http://grid.local/**", (route) => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === "/api/dashboard") return route.fulfill({ json: { reqs: results.map((row) => row.req),
+        results, monitor: { running: false }, auth: {}, schedule: { allowed: true } } });
+      const file = assets[pathname];
+      return file ? route.fulfill({ body: fs.readFileSync(file), contentType: pathname.endsWith(".js") ? "text/javascript" :
+        pathname.endsWith(".css") ? "text/css" : "text/html" }) : route.fulfill({ status: 404, body: "" });
+    });
+    await page.goto("http://grid.local/");
+    await page.keyboard.press("Tab");
+    assert.equal(await page.locator(".skip-link").evaluate((el) => el === document.activeElement), true);
+    await page.keyboard.press("Enter");
+    assert.equal(await page.locator("main").evaluate((el) => el === document.activeElement), true);
+    const detail = page.getByRole("button", { name: `Ver detalles de ${req}` });
+    await page.locator("#filter-search").fill(req);
+    await detail.waitFor({ timeout: 4000 });
+    const dialog = page.getByRole("dialog", { name: "Información de la REQ" });
+    const fits = (el: Element) => el.scrollWidth <= el.clientWidth + 1;
+    const contrast = await page.evaluate(() => {
+      const css = getComputedStyle(document.documentElement);
+      const luminance = (token: string) => {
+        const value = css.getPropertyValue(`--${token}`).trim().replace("#", "");
+        assertHex(value);
+        const [r, g, b] = (value.length === 3 ? value.replace(/./g, "$&$&") : value).match(/../g)!
+          .map((channel) => parseInt(channel, 16) / 255)
+          .map((channel) => channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4);
+        return .2126 * r + .7152 * g + .0722 * b;
+      };
+      function assertHex(value: string) {
+        if (!/^(?:[\da-f]{3}|[\da-f]{6})$/i.test(value)) throw new Error(`Invalid color: ${value}`);
+      }
+      const ratio = (fg: string, bg: string) => {
+        const a = luminance(fg);
+        const b = luminance(bg);
+        return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+      };
+      return Math.min(ratio("on-primary", "primary"), ...["text", "muted", "accent", "info", "warning", "danger", "success"]
+        .flatMap((fg) => ["bg", "surface", "surface-raised", "hover", "selected"].map((bg) => ratio(fg, bg))));
+    });
+    assert.ok(contrast >= 4.5, `representative dark theme text contrast: ${contrast}`);
+    for (const [width, height] of [[320, 568], [360, 800], [390, 844], [430, 932], [768, 1024],
+      [1024, 768], [1366, 768], [1920, 1080], [2560, 1440], [1093, 614], [910, 512], [683, 384]]) {
+      await page.setViewportSize({ width, height });
+      assert.ok(await page.locator("html").evaluate(fits), `page reflow at ${width}px`);
+      if (width <= 960) await page.locator(".compact-row-meta").first().waitFor();
+    }
+    await page.setViewportSize({ width: 320, height: 568 });
+    assert.ok((await detail.boundingBox())!.height >= 44, "touch details target");
+    assert.match(await page.locator(".compact-row-meta").first().innerText(), /Te toca responder[\s\S]*Pendiente[\s\S]*Vence/);
+    await detail.tap();
+    assert.equal(Math.round((await dialog.boundingBox())!.width), 320);
+    assert.ok(await dialog.evaluate(fits));
+    const size = (selector: string) => dialog.locator(selector).first().evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+    assert.equal(await size(".details-intro .req-number"), await size(".details-intro h3"));
+    assert.ok(await size(".details-intro .req-number") >= 18);
+    assert.ok(await size(".details-badges .badge") >= 14);
+    assert.ok(await size(".conversation-entry p") >= 15);
+    assert.ok(await size(".conversation-entry-header strong") > await size(".conversation-entry-header time"));
+    const paragraph = dialog.locator(".conversation-entry p").first();
+    const ratio = await paragraph.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return parseFloat(style.lineHeight) / parseFloat(style.fontSize);
+    });
+    assert.ok(ratio >= 1.5 && ratio <= 1.65);
+    assert.equal(await paragraph.getByRole("link").getAttribute("href"), link);
+    assert.equal(await dialog.locator(".conversation-files .file-details strong").textContent(), filename);
+    assert.ok(await dialog.locator(".conversation-entry").evaluate(fits));
+    await page.setViewportSize({ width: 1024, height: 768 });
+    assert.ok((await dialog.boundingBox())!.width < 1024, "tablet landscape keeps an overlay");
+    assert.ok(await dialog.evaluate(fits));
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(Math.round((await dialog.boundingBox())!.width), 390);
+    await page.keyboard.press("Escape");
+    assert.equal(await dialog.isVisible(), false);
+    assert.equal(await page.locator("#filter-search").inputValue(), req);
+    assert.ok(await detail.evaluate((el) => el === document.activeElement));
+  } finally {
+    await browser.close();
+  }
+});
+
 test("Teams settings keep saved URLs masked and offer adding or replacing a destination", async () => {
   const browser = await chromium.launch();
   try {
