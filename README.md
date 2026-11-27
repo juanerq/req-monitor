@@ -93,6 +93,8 @@ El monitor consulta las REQ y notifica cuando una conversación entra en `Pendie
 
 Un cierre con «se realiza la aprobación del pull request» o «se aprobó el pull request» en la última respuesta de Operaciones se considera aprobado. También se reconoce la confirmación de una validación correcta de la documentación seguida de la confirmación de que se completó el pull request solicitado. Una frase negada, hipotética o citada no confirma la aprobación. El tablero recalcula el resultado de cierre de las REQ históricas al leer los datos guardados, sin sobrescribir el archivo de resultados.
 
+Si Operaciones confirma que la REQ se cerró por SLA sin respuesta del solicitante, o que el pull request no fue aprobado, el resultado es «Cerrada con observaciones». El estado literal del portal no cambia.
+
 En solicitudes de análisis de código estático finalizadas, también se considera exitoso el resultado cuando Operaciones confirma que realizó el análisis, no identificó ninguna vulnerabilidad y puede darse continuidad al proceso. Un puntaje aislado, una posibilidad hipotética o una indicación contradictoria no bastan para confirmar el cierre exitoso.
 
 Los recordatorios y avisos de plazo próximo incluyen el título, proyecto, microservicios, estado y último comentario de Operaciones cuando están disponibles, además del plazo y el enlace a la REQ. Esto no modifica la frecuencia ni las reglas de entrega.
