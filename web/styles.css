@@ -449,6 +449,8 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px
 .filter-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .filter-bar :is(input, select) { width: 100%; min-width: 0; height: 38px; padding: 5px 10px; color: var(--text); background: var(--surface); border: 1px solid var(--line); font: inherit; }
 .filter-bar select { max-width: 230px; cursor: pointer; }
+.quick-type-filter { flex: 1 1 13rem; max-width: 18rem; }
+.filter-bar .quick-type-filter input { height: 44px; padding-inline-end: 38px; }
 .filter-tools { display: flex; align-items: start; gap: 12px; margin-block: 6px; }
 .filter-tools > button { min-height: 31px; }
 .table-filters .latest-req-filter { grid-column: 1 / -1; flex-direction: row; gap: 8px; align-items: center; min-height: 31px; min-width: 0; }
@@ -628,6 +630,7 @@ dialog::backdrop { background: #11111b66; }
   .triage-strip output { font-size: var(--font-size-2xl); }
   .filter-bar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .workspace-search { grid-column: 1 / -1; }
+  .quick-type-filter { grid-column: 1 / -1; max-width: none; }
   .filter-tools { flex-wrap: wrap; }
   .filter-tools:has(details[open]) details { flex: 1 0 100%; }
   .table-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }

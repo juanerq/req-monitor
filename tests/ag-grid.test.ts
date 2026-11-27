@@ -296,6 +296,15 @@ test("dashboard filters, date ordering and blocked visibility preserve monitored
     await page.locator("#filter-conversation").selectOption("Finalizada");
     await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("1 de 3"));
     await page.getByRole("button", { name: "Quitar filtro: Conversación" }).click();
+    assert.equal(await page.locator("#advanced-filters").getAttribute("open"), null);
+    const quickType = page.getByRole("combobox", { name: "Tipo de REQ" });
+    assert.equal(await quickType.isVisible(), true);
+    await page.getByRole("button", { name: "Mostrar tipos de REQ" }).click();
+    await page.getByRole("option", { name: "Validation", exact: true }).click();
+    await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("1 de 3"));
+    assert.match(await firstRow.innerText(), /REQ102/);
+    await page.getByRole("button", { name: "Quitar filtro: Tipo de REQ" }).click();
+    assert.equal(await quickType.inputValue(), "");
     await page.locator("#advanced-filters > summary").click();
     assert.equal(await page.locator("#sort-direction").count(), 0);
     assert.deepEqual(await page.locator("[data-date-order]").evaluateAll((buttons) =>

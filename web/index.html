@@ -71,6 +71,11 @@
           <label><span class="sr-only">Estado del portal</span><select id="filter-portal">
             <option value="">Todo estado del portal</option>
           </select></label>
+          <div class="search-filter quick-type-filter" data-filter="type">
+            <label for="filter-type" class="sr-only">Tipo de REQ</label>
+            <div class="search-filter-field"><input id="filter-type" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-type-options" placeholder="Tipo de REQ" autocomplete="off"><button type="button" class="search-filter-toggle" data-filter-toggle="type" aria-label="Mostrar tipos de REQ">⌄</button></div>
+            <div id="filter-type-options" class="search-filter-options" role="listbox" aria-label="Tipos de REQ disponibles" hidden></div>
+          </div>
         </div>
         <div class="filter-tools">
           <button id="clear-filters-button" class="secondary" type="button">Limpiar filtros</button>
@@ -92,11 +97,6 @@
             <label for="filter-req">REQ</label>
             <div class="search-filter-field"><input id="filter-req" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-req-options" placeholder="Buscar o elegir" autocomplete="off"><button type="button" class="search-filter-toggle" data-filter-toggle="req" aria-label="Mostrar REQ">⌄</button></div>
             <div id="filter-req-options" class="search-filter-options" role="listbox" aria-label="REQ disponibles" hidden></div>
-          </div>
-          <div class="search-filter" data-filter="type">
-            <label for="filter-type">Tipo de REQ</label>
-            <div class="search-filter-field"><input id="filter-type" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-type-options" placeholder="Buscar o elegir" autocomplete="off"><button type="button" class="search-filter-toggle" data-filter-toggle="type" aria-label="Mostrar tipos de REQ">⌄</button></div>
-            <div id="filter-type-options" class="search-filter-options" role="listbox" aria-label="Tipos de REQ disponibles" hidden></div>
           </div>
           <div class="search-filter" data-filter="status">
             <label for="filter-status">Estado del portal</label>
