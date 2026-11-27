@@ -21,6 +21,9 @@
 !web/app.ts
 !web/index.html
 !web/styles.css
+!userscripts
+!userscripts/static-analysis-req.user.js
+!userscripts/ssd-code-req.user.js
 **/.env*
 **/.git
 **/.git/**

@@ -29,6 +29,10 @@ test("Docker context contains image inputs but excludes credentials and HAR capt
     assert.ok(included.has(source), `${source} must reach image`);
   }
   assert.ok(!included.has("web/**"), "new web files must not enter the image by default");
+  for (const source of ["userscripts", "userscripts/static-analysis-req.user.js", "userscripts/ssd-code-req.user.js"]) {
+    assert.ok(included.has(source), `${source} must be available to Vite in Docker`);
+  }
+  assert.ok(!included.has("userscripts/**"), "only the two downloadable scripts should enter Docker");
   assert.ok(!included.has("web/app.js"), "unbuilt frontend source must not be served from Docker context");
   for (const secret of [".env", ".env.example", ".git", "playwright/.auth", "artifacts", "runtime", "capture.har"]) {
     assert.ok(!included.has(secret), `${secret} must stay outside Docker context`);

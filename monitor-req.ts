@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import type { ActiveDeadline } from "./deadline.js";
+import { deriveCommentCycle, parseDateOnlyDeadline, type ActiveDeadline } from "./deadline.js";
 import type { ReqDetails } from "./req-details.js";
 import { closureOutcome, closureOutcomeLabel } from "./closure-outcome.js";
 import { operationsReviewerName } from "./operations-reviewer.js";
@@ -214,7 +214,7 @@ function trimToTeamsLimit(message: string): string {
 }
 
 function buildNotification(result: ReqResult, newOperationsComment = false, deadlineAt?: string,
-  deadlineNotice?: "proximity" | "reminder"): string {
+  deadlineNotice?: "proximity" | "reminder", dueToday?: string): string {
   const comment = result.latestOperationsComment;
   const finalized = result.conversationStatus === "Finalizada";
   const outcome = finalized ? closureOutcome(result.status, comment?.text) ?? "unknown" : null;
@@ -258,6 +258,8 @@ function buildNotification(result: ReqResult, newOperationsComment = false, dead
          timeZone: "America/Bogota", dateStyle: "short", timeStyle: "short",
        }).format(new Date(deadlineAt))}` : null,
       deadlineAt && deadlineNotice !== "reminder" ? "El plazo vence en menos de 24 horas." : null,
+      dueToday ? `Plazo indicado: ${dueToday.split("-").reverse().join("/")}` : null,
+      dueToday ? "Vence hoy" : null,
       comment?.text ? `\nComentario:\n${comment.text}` : null,
       attachments ? `\nAdjuntos:\n${attachments}` : null,
       `\nAbrir REQ: ${result.detailUrl ?? PORTAL_URL}`,
@@ -356,6 +358,18 @@ function colombianCalendarDay(now: Date): string | null {
 
 type ReqState = StoredState[string];
 
+function dateOnlyDeadlineToday(result: ReqResult, localDay: string | null) {
+  if (!localDay || result.activeDeadline || result.conversationStatus !== PENDING_STATUS ||
+    !result.latestOperationsComment || !result.comments?.length) return null;
+  const cycle = deriveCommentCycle(result.comments, false);
+  const latest = cycle.latestOperationsComment;
+  if (!cycle.orderKnown || !latest || cycle.requesterRepliesAfterOperations.length ||
+    operationsCommentKey(latest) !== operationsCommentKey(result.latestOperationsComment) ||
+    parseDateOnlyDeadline(latest.text) !== localDay) return null;
+  return { date: localDay, sourceKey: JSON.stringify(["date-only", localDay,
+    operationsCommentKey(latest), operationsCommentOccurrence(result)]) };
+}
+
 /** Send one alert at most per run; only accepted deliveries advance deduplication state. */
 export async function processReqResult(
   result: ReqResult,
@@ -381,6 +395,9 @@ export async function processReqResult(
     !pendingAlert && !finalizedAlert);
   const day = reminderDay(now);
   const localDay = colombianCalendarDay(now);
+  const dateOnly = dateOnlyDeadlineToday(result, localDay);
+  const coversDateOnly = dateOnly && previous?.lastProximity?.sourceKey !== dateOnly.sourceKey ? dateOnly : null;
+  const dateProximity = coversDateOnly && !pendingAlert && !operationsAlert;
   const deadline = result.activeDeadline;
   const awaitingDeadline = result.conversationStatus === PENDING_STATUS && deadline && day;
   const remaining = deadline ? Date.parse(deadline.dueAt) - now.valueOf() : NaN;
@@ -414,10 +431,10 @@ export async function processReqResult(
     return next;
   }
 
-  if (pendingAlert || finalizedAlert || answeredAlert || operationsAlert || proximity || reminder) {
+  if (pendingAlert || finalizedAlert || answeredAlert || operationsAlert || proximity || dateProximity || reminder) {
     const message = buildNotification(result, operationsAlert,
       (proximity || reminder || coversProximity) && deadline ? deadline.dueAt : undefined,
-      proximity ? "proximity" : reminder ? "reminder" : undefined);
+      proximity || dateProximity ? "proximity" : reminder ? "reminder" : undefined, coversDateOnly?.date);
     await send(message, result.detailUrl ?? PORTAL_URL, result.pullRequestUrls);
     if (!dryRun) {
       next.lastNotified = now.toISOString();
@@ -426,8 +443,9 @@ export async function processReqResult(
         next.lastReminder = { sourceKey: deadline.sourceKey, day: localDay };
       }
       if (coversProximity && deadline) next.lastProximity = { sourceKey: deadline.sourceKey };
+      if (coversDateOnly) next.lastProximity = { sourceKey: coversDateOnly.sourceKey };
     }
-    console.log(`${result.req}: ${proximity ? "plazo próximo" : reminder ? "recordatorio" : "alerta"} ${dryRun ? "simulada" : "enviada"}`);
+    console.log(`${result.req}: ${proximity || dateProximity ? "plazo próximo" : reminder ? "recordatorio" : "alerta"} ${dryRun ? "simulada" : "enviada"}`);
   } else {
     console.log(`${result.req}: ${result.conversationStatus}, sin alerta nueva`);
   }
@@ -436,7 +454,7 @@ export async function processReqResult(
 
 export function buildTeamsPayload(
   message: string,
-  actionUrl: string,
+  actionUrl: string | null,
   pullRequestUrls: string[],
 ): Record<string, unknown> {
   const [title, ...details] = message.split("\n");
@@ -448,9 +466,9 @@ export function buildTeamsPayload(
   const isAnswered = title.startsWith("REQ respondida por el solicitante");
   const isOperationsComment = title.startsWith("Nuevo comentario de Operaciones");
   const isProximity = title.startsWith("Plazo próximo:");
-  const style = isTest || isOperationsComment ? "accent" : approved || isAnswered ? "good" :
+  const style = isTest || isOperationsComment || isAnswered ? "accent" : approved ? "good" :
     needsCorrection ? "warning" : isFinalized ? "emphasis" : "attention";
-  const color = isTest || isOperationsComment ? "Accent" : approved || isAnswered ? "Good" :
+  const color = isTest || isOperationsComment || isAnswered ? "Accent" : approved ? "Good" :
     needsCorrection ? "Warning" : isFinalized ? "Default" : "Attention";
   const banner = isTest
     ? "✓ Integración activa"
@@ -461,7 +479,7 @@ export function buildTeamsPayload(
     : isFinalized
       ? needsCorrection ? "Cerrada con observaciones" : approved ? "Cierre aprobado" : "Cierre sin resultado claro"
       : isAnswered
-        ? "✓ REQ respondida"
+        ? "REQ respondida"
       : "⚠ Acción requerida";
   const facts: { title: string; value: string }[] = [];
   const paragraphs: string[] = [];
@@ -526,7 +544,12 @@ export function buildTeamsPayload(
               type: "Container", style: "emphasis", spacing: "Medium", separator: true,
               items: [
                 { type: "TextBlock", text: "Mensaje de Operaciones", weight: "Bolder", size: "Small" },
-                { type: "TextBlock", text: text.slice("Comentario:".length).trim(), wrap: true, spacing: "Small" },
+                {
+                  type: "TextBlock",
+                  text: text.slice("Comentario:".length).trim().replace(/\r?\n(?:[ \t]*\r?\n)*/g, "\n\n"),
+                  wrap: true,
+                  spacing: "Medium",
+                },
               ],
             } : { type: "TextBlock", text, wrap: true, spacing: "Medium", separator: true }),
             {
@@ -539,11 +562,11 @@ export function buildTeamsPayload(
             },
           ],
           actions: [
-            {
+            ...(actionUrl ? [{
               type: "Action.OpenUrl",
               title: "Abrir REQ",
               url: actionUrl,
-            },
+            }] : []),
             ...pullRequestUrls.slice(0, 4).map((url, index) => ({
               type: "Action.OpenUrl",
               title: pullRequestUrls.length === 1 ? "Abrir Pull Request" : `Abrir PR ${index + 1}`,
@@ -556,10 +579,10 @@ export function buildTeamsPayload(
   };
 }
 
-async function postToTeams(
+export async function postToTeams(
   message: string,
   dryRun: boolean,
-  actionUrl = PORTAL_URL,
+  actionUrl: string | null = PORTAL_URL,
   pullRequestUrls: string[] = [],
 ): Promise<void> {
   if (dryRun) {
@@ -567,10 +590,30 @@ async function postToTeams(
     return;
   }
 
-  const webhook = process.env.TEAMS_WEBHOOK_URL?.trim();
-  if (!webhook) {
-    throw new Error("Falta TEAMS_WEBHOOK_URL; configúralo para usar --test-notification");
+  const destinations = teamsDestinations();
+  if (!destinations.length) throw new Error("Falta TEAMS_WEBHOOK_URL; configúralo para usar --test-notification");
+  const body = JSON.stringify(buildTeamsPayload(message, actionUrl, pullRequestUrls));
+  const delivery = await Promise.allSettled(destinations.map((destination) => sendTeamsDestination(destination, body)));
+  const failures = delivery.filter(({ status }) => status === "rejected").length;
+  if (failures) throw new Error(`${failures} de ${destinations.length} destinos de Teams no aceptaron la notificación`);
+}
+
+export function teamsDestinations(): string[] {
+  const configured = process.env.REQ_MONITOR_TEAMS_DESTINATIONS;
+  if (configured !== undefined) {
+    try {
+      const urls: unknown = JSON.parse(configured);
+      if (Array.isArray(urls) && urls.every((url) => typeof url === "string" && url.trim())) {
+        return [...new Set(urls)];
+      }
+    } catch {}
+    throw new Error("Configuración de destinos de Teams inválida");
   }
+  const legacy = process.env.TEAMS_WEBHOOK_URL?.trim();
+  return legacy ? [legacy] : [];
+}
+
+async function sendTeamsDestination(webhook: string, body: string): Promise<void> {
   let url: URL;
   try {
     url = new URL(webhook);
@@ -585,19 +628,20 @@ async function postToTeams(
     const response = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(buildTeamsPayload(message, actionUrl, pullRequestUrls)),
+      body,
+      redirect: "error",
       signal: AbortSignal.timeout(15_000),
     });
+    await response.body?.cancel();
     if (response.ok) return;
 
     const retryable = response.status === 429 || response.status >= 500;
     if (!retryable || attempt === 3) {
-      const detail = (await response.text()).slice(0, 500);
-      throw new Error(`Teams respondió HTTP ${response.status}: ${detail}`);
+      throw new Error(`Teams respondió HTTP ${response.status}`);
     }
     const retryAfter = Number(response.headers.get("retry-after"));
     const delay = Number.isFinite(retryAfter) && retryAfter > 0
-      ? retryAfter * 1_000
+      ? Math.min(retryAfter * 1_000, 15_000)
       : 1_000 * 2 ** (attempt - 1);
     await new Promise((resolve) => setTimeout(resolve, delay));
   }
@@ -634,7 +678,7 @@ async function main(): Promise<void> {
     try {
       next[result.req] = await processReqResult(result, previous[result.req], new Date(), options.dryRun,
         (message, actionUrl, urls) => postToTeams(message, options.dryRun, actionUrl, urls),
-        options.dryRun || Boolean(process.env.TEAMS_WEBHOOK_URL?.trim()));
+        options.dryRun || teamsDestinations().length > 0);
     } catch (error) {
       failed = true;
       console.error(`${result.req}: ${error instanceof Error ? error.message : String(error)}`);

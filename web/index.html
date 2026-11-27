@@ -2,7 +2,8 @@
 <html lang="es">
   <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#16171b">
     <meta name="color-scheme" content="dark light">
     <meta name="ag-grid-style-nonce" content="__GRID_STYLE_NONCE__">
     <title>REQ Monitor · Mi Asistencia 360</title>
@@ -10,6 +11,7 @@
     <link rel="stylesheet" href="/styles.css">
   </head>
   <body>
+    <a class="skip-link" href="#main-content">Ir a las solicitudes</a>
     <header class="topbar">
       <a class="workspace-brand" href="/" aria-label="Mi Asistencia 360, inicio">
         <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg></span>
@@ -17,7 +19,6 @@
       </a>
       <div class="header-actions">
         <button id="create-req-button" class="secondary" type="button">Crear REQ</button>
-        <button id="theme-button" class="secondary" type="button" aria-pressed="false">Tema claro</button>
         <div class="monitor-state">
           <span id="status-dot" class="status-dot"></span>
           <div>
@@ -37,7 +38,7 @@
       </div>
     </header>
 
-    <main>
+    <main id="main-content" tabindex="-1">
       <section class="list-section">
         <div class="section-heading">
           <div>
@@ -55,7 +56,7 @@
           <button type="button" data-triage="all" aria-pressed="true"><span>Total monitoreadas</span><output>—</output></button>
           <button type="button" data-triage="pending" aria-pressed="false"><span>Pendientes de respuesta</span><output>—</output></button>
           <button type="button" data-triage="recent" aria-pressed="false" title="Últimos 7 días"><span>Respuesta reciente</span><output>—</output></button>
-          <button type="button" data-triage="due" aria-pressed="false" title="Vencidas o por vencer en 24 horas"><span>Plazos en riesgo</span><output>—</output></button>
+          <button type="button" data-triage="due" aria-pressed="false" title="Plazos vencidos, próximos en 24 horas o que vencen hoy"><span>Plazos en riesgo</span><output>—</output></button>
         </div>
         <div id="live-progress" class="live-progress" role="status" aria-live="polite" hidden></div>
         <div class="filter-bar" role="group" aria-label="Filtros de REQ">
@@ -70,12 +71,18 @@
           <label><span class="sr-only">Estado del portal</span><select id="filter-portal">
             <option value="">Todo estado del portal</option>
           </select></label>
+          <div class="search-filter quick-type-filter" data-filter="type">
+            <label for="filter-type" class="sr-only">Tipo de REQ</label>
+            <div class="search-filter-field"><input id="filter-type" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-type-options" placeholder="Tipo de REQ" autocomplete="off"><button type="button" class="search-filter-toggle" data-filter-toggle="type" aria-label="Mostrar tipos de REQ">⌄</button></div>
+            <div id="filter-type-options" class="search-filter-options" role="listbox" aria-label="Tipos de REQ disponibles" hidden></div>
+          </div>
         </div>
         <div class="filter-tools">
           <button id="clear-filters-button" class="secondary" type="button">Limpiar filtros</button>
           <details id="advanced-filters" class="advanced-filters">
           <summary>Filtros avanzados</summary>
           <div class="table-filters">
+          <label class="latest-req-filter"><input id="filter-latest-req" type="checkbox" checked>Solo la última REQ por microservicio y tipo</label>
           <div class="search-filter" data-filter="project">
             <label for="filter-project">Proyecto</label>
             <div class="search-filter-field has-date-order"><input id="filter-project" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-project-options" placeholder="Buscar o elegir" autocomplete="off"><button type="button" class="search-filter-toggle" data-filter-toggle="project" aria-label="Mostrar proyectos">⌄</button><button type="button" class="date-sort-button" data-date-order="project" aria-label="Ordenar por fecha desde Proyecto">↓</button></div>
@@ -91,19 +98,16 @@
             <div class="search-filter-field"><input id="filter-req" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-req-options" placeholder="Buscar o elegir" autocomplete="off"><button type="button" class="search-filter-toggle" data-filter-toggle="req" aria-label="Mostrar REQ">⌄</button></div>
             <div id="filter-req-options" class="search-filter-options" role="listbox" aria-label="REQ disponibles" hidden></div>
           </div>
-          <div class="search-filter" data-filter="type">
-            <label for="filter-type">Tipo de REQ</label>
-            <div class="search-filter-field"><input id="filter-type" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-type-options" placeholder="Buscar o elegir" autocomplete="off"><button type="button" class="search-filter-toggle" data-filter-toggle="type" aria-label="Mostrar tipos de REQ">⌄</button></div>
-            <div id="filter-type-options" class="search-filter-options" role="listbox" aria-label="Tipos de REQ disponibles" hidden></div>
-          </div>
           <div class="search-filter" data-filter="status">
             <label for="filter-status">Estado del portal</label>
             <div class="search-filter-field"><input id="filter-status" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-status-options" placeholder="Buscar o elegir" autocomplete="off"><button type="button" class="search-filter-toggle" data-filter-toggle="status" aria-label="Mostrar estados del portal">⌄</button></div>
             <div id="filter-status-options" class="search-filter-options" role="listbox" aria-label="Estados del portal disponibles" hidden></div>
           </div>
           <div class="filter-sort-control"><label for="filter-blocked">REQ bloqueadas</label><div class="filter-sort-field"><select id="filter-blocked">
-              <option value="all">Todas</option><option value="only">Solo bloqueadas</option><option value="hide" selected>Ocultar bloqueadas</option>
+              <option value="all" selected>Todas</option><option value="only">Solo bloqueadas</option><option value="hide">Ocultar bloqueadas</option>
             </select></div></div>
+          <div class="filter-sort-control"><label for="filter-reviewed-date">Fecha de revisión</label><input id="filter-reviewed-date" type="date" aria-label="Filtrar por fecha de revisión"></div>
+          <div class="filter-sort-control"><label for="filter-created-date">Fecha de creación</label><input id="filter-created-date" type="date" aria-label="Filtrar por fecha de creación"></div>
           <div class="filter-sort-control"><label for="sort-date">Ordenar por fecha</label><div class="filter-sort-field has-date-order"><select id="sort-date">
               <option value="sentAt">Enviado (creación)</option>
               <option value="requesterReply">Respuesta del usuario</option>
@@ -127,7 +131,21 @@
       </section>
     </main>
 
-    <dialog id="add-dialog" class="workspace-dialog" aria-labelledby="add-title">
+    <dialog closedby="any" id="pr-link-dialog" class="workspace-dialog command-panel" aria-labelledby="pr-link-title">
+      <header class="details-dialog-header">
+        <h2 id="pr-link-title">Editar enlace del pull request</h2>
+        <button class="secondary" type="button" commandfor="pr-link-dialog" command="close">Cerrar</button>
+      </header>
+      <form id="pr-link-form" class="command-section">
+        <p id="pr-link-help">Pega una URL de Azure DevOps por línea. El cambio se guarda en este navegador y no modifica la solicitud en el portal.</p>
+        <label for="pr-link-urls">URLs de pull requests</label>
+        <textarea id="pr-link-urls" rows="4" required autofocus aria-describedby="pr-link-help"></textarea>
+        <p id="pr-link-error" role="alert"></p>
+        <button class="primary" type="submit">Guardar enlaces</button>
+      </form>
+    </dialog>
+
+    <dialog closedby="any" id="add-dialog" class="workspace-dialog" aria-labelledby="add-title">
       <header class="details-dialog-header">
         <h2 id="add-title">Agregar REQ</h2>
         <button class="secondary" type="button" commandfor="add-dialog" command="close">Cerrar</button>
@@ -140,7 +158,7 @@
       </form>
     </dialog>
 
-    <dialog id="settings-dialog" class="workspace-dialog command-panel" aria-labelledby="settings-title">
+    <dialog closedby="any" id="settings-dialog" class="workspace-dialog command-panel" aria-labelledby="settings-title">
         <header class="details-dialog-header">
           <h2 id="settings-title">Configuración del monitoreo</h2>
           <button class="secondary" type="button" commandfor="settings-dialog" command="close">Cerrar</button>
@@ -159,9 +177,23 @@
           <p class="schedule-note">Al habilitar fuera de horario, también se ejecutará el monitor automático y podrá enviar alertas a Teams.</p>
           <button id="outside-hours-button" class="secondary outside-hours-button" type="button" aria-pressed="false" title="Permitir ejecuciones manuales y automáticas fuera del horario laboral" disabled>Habilitar fuera de horario</button>
         </section>
+        <section class="command-section" aria-labelledby="teams-settings-title">
+          <h3 id="teams-settings-title">Notificaciones de Teams</h3>
+          <p>Las alertas se envían a todos los destinos configurados.</p>
+          <p id="teams-destination-count" role="status"></p>
+          <button id="teams-reveal" class="secondary" type="button" aria-expanded="false" aria-controls="teams-saved-urls" disabled>Mostrar URLs completas</button>
+          <ol id="teams-saved-urls" hidden></ol>
+          <form id="teams-settings-form" class="command-section" autocomplete="off">
+            <label for="teams-destination-slot">Destino</label>
+            <select id="teams-destination-slot" required disabled></select>
+            <label for="teams-destination-url">URL del webhook</label>
+            <input id="teams-destination-url" type="password" required maxlength="8192" autocomplete="off" spellcheck="false">
+            <button class="primary" type="submit" disabled>Guardar destino</button>
+          </form>
+        </section>
     </dialog>
 
-    <dialog id="lookup-dialog" class="workspace-dialog command-panel" aria-labelledby="lookup-title">
+    <dialog closedby="any" id="lookup-dialog" class="workspace-dialog command-panel" aria-labelledby="lookup-title">
         <header class="details-dialog-header">
           <h2 id="lookup-title">Consulta directa</h2>
           <button class="secondary" type="button" commandfor="lookup-dialog" command="close">Cerrar</button>
@@ -175,7 +207,7 @@
         <section id="query-result" class="query-result" hidden aria-live="polite"></section>
     </dialog>
 
-    <dialog id="create-req-dialog" aria-labelledby="create-req-title">
+    <dialog closedby="any" id="create-req-dialog" aria-labelledby="create-req-title">
       <div class="details-dialog-header">
         <h2 id="create-req-title">Crear REQ</h2>
         <button id="create-req-close" class="secondary" type="button">Cerrar</button>
@@ -186,6 +218,10 @@
         <button id="static-analysis-choice" class="creation-choice secondary" type="button">
           <svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-3-14-2 16"/></svg>
           Análisis de código estático
+        </button>
+        <button id="ssd-choice" class="creation-choice secondary" type="button">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s7-3 7-9V5l-7-3-7 3v8c0 6 7 9 7 9Z"/><path d="m9 12 2 2 4-4"/></svg>
+          Validación de SSD &amp; Código
         </button>
       </div>
       <div id="static-analysis-guide" hidden>
@@ -241,10 +277,82 @@ usuario de red:   46075453</pre>
           <h4 id="creation-attachment-title">Adjunto requerido</h4>
           <p>Adjuntar archivo en 7zip</p>
         </section>
+        <section class="creation-section" aria-labelledby="static-userscript-title">
+          <h4 id="static-userscript-title">Tampermonkey</h4>
+          <div class="creation-message-actions">
+            <button id="copy-static-analysis-script" class="secondary" type="button">Copiar script</button>
+            <button id="download-static-analysis-script" class="secondary" type="button">Descargar script de análisis estático</button>
+          </div>
+          <p id="static-analysis-script-status" class="creation-copy-status" role="status"></p>
+        </section>
+      </div>
+      <div id="ssd-guide" hidden>
+        <p class="creation-step">Paso 2 de 2 · Preparar la solicitud</p>
+        <div class="creation-guide-heading">
+          <button id="ssd-back" class="secondary creation-back" type="button" aria-label="Volver a tipos de solicitud" title="Volver a tipos de solicitud">←</button>
+          <h3>Validación de SSD &amp; Código</h3>
+          <a class="creation-portal-link" href="https://miasistencia360-dwp.claro.com.co/dwp/app/#/srm/profile/SRGlbtarmdevapPFNGCDPEQKQ2WYY4/srm" target="_blank" rel="noopener noreferrer" aria-label="Abrir formulario SSD en MiAsistencia360" title="Abrir formulario SSD en MiAsistencia360">↗ <span>Abrir formulario</span></a>
+        </div>
+        <form id="ssd-form" class="creation-section">
+          <label for="ssd-service">Nombre de microservicio</label>
+          <input id="ssd-service" name="service" required>
+          <label for="ssd-technology">Tecnología de compilación</label>
+          <select id="ssd-technology" name="technology" required>
+            <option value="NestJS">NestJS</option>
+            <option value="Go">Go</option>
+            <option value="Quarkus">Quarkus</option>
+          </select>
+          <label for="ssd-organization">Organización de Azure</label>
+          <select id="ssd-organization" name="organization" required>
+            <option value="">Seleccioná una organización</option>
+            <option>API MANAGEMENT</option>
+            <option>WHATSAPP</option>
+            <option>SALESFORCE_MS</option>
+          </select>
+          <label for="ssd-pr">Código de pull request</label>
+          <input id="ssd-pr" name="pullRequest" inputmode="numeric" pattern="[0-9]+" required>
+          <label for="ssd-project">Proyecto</label>
+          <input id="ssd-project" name="project" required>
+          <label for="ssd-note-preset">Nota predefinida (opcional)</label>
+          <select id="ssd-note-preset" name="notePreset">
+            <option value="">Sin nota predefinida</option>
+            <option value="environment-only">Solo cambios en variables de entorno</option>
+          </select>
+          <label for="ssd-note">Nota (opcional)</label>
+          <textarea id="ssd-note" name="note" rows="2"></textarea>
+          <div class="creation-section-heading">
+            <h4>Descripción para el portal</h4>
+            <button class="primary" type="submit">Copiar descripción</button>
+          </div>
+          <p id="ssd-copy-status" class="creation-copy-status" role="status"></p>
+          <pre id="ssd-description"></pre>
+        </form>
+        <section class="creation-section">
+          <h4>Parámetros del portal</h4>
+          <dl class="creation-config">
+            <div><dt>Sede</dt><dd>1 - Trabajo desde Casa</dd></div>
+            <div><dt>Tipo de Operación</dt><dd>Transversal</dd></div>
+            <div><dt>Aplicación</dt><dd>Openshift::On - Premise</dd></div>
+            <div><dt>Tipo de Solicitud</dt><dd>Validación de SSD &amp; Código</dd></div>
+            <div><dt>Tipo de Cliente</dt><dd>Cliente Interno</dd></div>
+          </dl>
+        </section>
+        <section class="creation-section">
+          <h4>Adjuntos</h4>
+          <p>Adjuntá el HLS y, si corresponde, los avales de consumo a legados.</p>
+        </section>
+        <section class="creation-section" aria-labelledby="ssd-userscript-title">
+          <h4 id="ssd-userscript-title">Tampermonkey</h4>
+          <div class="creation-message-actions">
+            <button id="copy-ssd-script" class="secondary" type="button">Copiar script</button>
+            <button id="download-ssd-script" class="secondary" type="button">Descargar script de SSD y Código</button>
+          </div>
+          <p id="ssd-script-status" class="creation-copy-status" role="status"></p>
+        </section>
       </div>
     </dialog>
 
-    <dialog id="req-details-dialog" aria-label="Información de la REQ">
+    <dialog closedby="any" id="req-details-dialog" aria-label="Información de la REQ">
       <div class="details-dialog-header">
         <h2>Información de la REQ</h2>
         <button id="req-details-close" class="secondary" type="button">Cerrar</button>
@@ -252,7 +360,7 @@ usuario de red:   46075453</pre>
       <div id="req-details-content"></div>
     </dialog>
 
-    <dialog id="credentials-dialog">
+    <dialog closedby="any" id="credentials-dialog">
       <form id="credentials-form">
         <p class="eyebrow">MIASISTENCIA360</p>
         <h2>Renovar sesión</h2>

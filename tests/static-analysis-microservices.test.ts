@@ -17,6 +17,15 @@ test("static-analysis source archives supply microservice names when description
   assert.deepEqual(result, ["PaymentsApi", "BillingWorker", "OrdersApi"]);
 });
 
+test("static-analysis archives with a trailing space and number keep the base service name", () => {
+  const attachments = [
+    "MSCustomeMasterChildAccou.7z", "MSSerOrdeCancelSub 1.7z", "msserordecancelsub.7z",
+    "OrdersApi 12.tar.gz", "source 1.zip", "Other Api.7z",
+  ].map((name) => ({ name }));
+  assert.deepEqual(microservicesFromStaticAnalysisAttachments({ ...request, attachments }),
+    ["MSCustomeMasterChildAccou", "MSSerOrdeCancelSub", "OrdersApi"]);
+});
+
 test("explicit description names take precedence over attachment names", () => {
   assert.deepEqual(microservicesFromStaticAnalysisAttachments({
     ...request, microservices: ["DocumentedApi"], attachments: [{ name: "OtherApi.7z" }],

@@ -1,4 +1,6 @@
 import { operationsReviewerName } from "../operations-reviewer.js";
+import staticAnalysisScript from "../userscripts/static-analysis-req.user.js?raw";
+import ssdScript from "../userscripts/ssd-code-req.user.js?raw";
 
 const document: any = globalThis.document;
 declare const agGrid: any;
@@ -20,6 +22,7 @@ type StoredResult = {
   microservices?: string[] | null;
   checkedAt?: string | null;
   detailUrl?: string | null;
+  pullRequestUrls?: string[] | null;
   error?: string | null;
   activeDeadline?: { dueAt?: string | null } | null;
   statedDeadlineDate?: string | null;
@@ -38,7 +41,6 @@ type DashboardPayload = {
   reqs: string[];
   results: StoredResult[];
   lockedReqs?: string[];
-  missingTags?: Record<string, string[]>;
   monitor: {
     running: boolean;
     activeTask?: "monitor" | "query" | "auth" | null;
@@ -50,14 +52,13 @@ type DashboardPayload = {
   };
   progress?: { startedAt: string | null; items?: Record<string, string> } | null;
   schedule?: { allowed: boolean; reason?: string; intervalMinutes?: number } | null;
-  settings?: { allowOutsideHoursRuns?: boolean; intervalMinutes?: number };
+  settings?: { allowOutsideHoursRuns?: boolean; intervalMinutes?: number; teamsWebhook?: { count: number } };
   auth?: { localSessionAvailable?: boolean; username?: string | null };
 };
 
 type DashboardState = {
   dashboard: DashboardPayload | null;
   resultsByReq: Map<string, StoredResult>;
-  missingTags: Record<string, string[]>;
   accessPromptedRun: string | null;
   alertedMonitorRun: string | null;
   outsideHoursSaving: boolean;
@@ -67,7 +68,6 @@ type DashboardState = {
 
 const state: DashboardState = {
   dashboard: null, resultsByReq: new Map<string, StoredResult>(),
-  missingTags: {},
   accessPromptedRun: null, alertedMonitorRun: null,
   outsideHoursSaving: false,
   runRequestPending: false,
@@ -79,12 +79,6 @@ let toastTimeout: number | null = null;
 let gridApi: any = null;
 const dateSortDirections = new Map<string, "asc" | "desc">();
 let activeDateSortControl = "date";
-
-const MISSING_TAG_OPTIONS = [
-  { id: "documentation_md", label: "Falta MD de documentación" },
-  { id: "logging_standard", label: "Falta estándar de logs" },
-  { id: "consumption_example", label: "Falta ejemplo de consumo" },
-];
 
 const elements = {
   list: document.querySelector("#req-grid"),
@@ -102,8 +96,8 @@ const elements = {
   detailsContent: document.querySelector("#req-details-content"),
   filterCount: document.querySelector("#filter-count"),
   clearFilters: document.querySelector("#clear-filters-button"),
-  tableFilters: Object.fromEntries(["project", "microservice", "req", "type", "status", "blocked"]
-    .map((field) => [field, document.querySelector(`#filter-${field}`)])),
+  tableFilters: Object.fromEntries(["project", "microservice", "req", "type", "status", "blocked", "reviewedDate", "createdDate"]
+    .map((field) => [field, document.querySelector(`#filter-${field === "reviewedDate" ? "reviewed-date" : field === "createdDate" ? "created-date" : field}`)])),
   filterOptions: Object.fromEntries(["project", "microservice", "req", "type", "status"]
     .map((field) => [field, document.querySelector(`#filter-${field}-options`)])),
   sortDate: document.querySelector("#sort-date"),
@@ -221,6 +215,7 @@ function deadlineSignal(result, now = Date.now()) {
   }
   if (result?.conversationStatus !== "Pendiente de respuesta") return null;
   const dueAt = result.activeDeadline?.dueAt;
+  if (!dueAt && result.deadlineOrderKnown === true && dateOnly === colombiaDate(now)) return "today";
   if (!dueAt || !Number.isFinite(Date.parse(dueAt))) return null;
   const remaining = Date.parse(dueAt) - now;
   if (remaining <= 0) return "overdue";
@@ -495,6 +490,14 @@ function sortTimestamp(value) {
   return Number.isFinite(iso) ? iso : 0;
 }
 
+function colombiaDate(timestamp) {
+  if (!timestamp) return "";
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Bogota", year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(new Date(timestamp)).map(({ type, value }) => [type, value]));
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+
 function compareDateSort(a, b, _first, _second, descending) {
   if (!a || !b) return a === b ? 0 : (a ? -1 : 1) * (descending ? -1 : 1);
   return a - b;
@@ -506,7 +509,7 @@ const triageLabels = { pending: "Pendientes de respuesta", recent: "Respuesta re
 const filterLabels = {
   search: "Buscar", conversation: "Conversación", portal: "Portal", project: "Proyecto",
   microservice: "Microservicio", req: "REQ", type: "Tipo de REQ", status: "Estado del portal",
-  blocked: "REQ bloqueadas",
+  blocked: "REQ bloqueadas", reviewedDate: "Fecha de revisión", createdDate: "Fecha de creación",
 };
 const columnFilterLabels = { req: "REQ / Microservicio", conversationStatus: "Conversación", status: "Portal", deadline: "Plazo", activity: "Última actividad" };
 const primaryFilters = {
@@ -515,10 +518,11 @@ const primaryFilters = {
   portal: document.querySelector("#filter-portal"),
 };
 let selectedTriage = "all";
+const latestReqFilter = document.querySelector("#filter-latest-req") as HTMLInputElement | null;
 
 function matchesTriage(data, group, now = Date.now()) {
   if (group === "pending") return data.conversationStatus === "Pendiente de respuesta";
-  if (group === "due") return data.deadlineSignal === "near" || data.deadlineSignal === "overdue";
+  if (group === "due") return dueSoon(data.deadlineSignal) || data.deadlineSignal === "overdue";
   if (group === "recent") {
     const time = data.activity.time;
     return time > 0 && time <= now && now - time <= 7 * 24 * 60 * 60 * 1000;
@@ -578,13 +582,19 @@ function matchesTableFilters(data) {
     .includes(String(filters[field]?.value ?? "").trim().toLocaleLowerCase("es-CO"));
   const blocked = filters.blocked?.value;
   const search = String(primaryFilters.search?.value ?? "").trim().toLocaleLowerCase("es-CO");
-  return (!search || [data.req, data.project, data.microservices].some((value) => String(value ?? "").toLocaleLowerCase("es-CO").includes(search))) &&
+  return (!latestReqFilter?.checked || !data.supersededByCreationDate) &&
+    (!search || [data.req, data.project, data.microservices].some((value) => String(value ?? "").toLocaleLowerCase("es-CO").includes(search))) &&
     (!primaryFilters.conversation?.value || primaryFilters.conversation.value === data.conversationStatus) &&
     (!primaryFilters.portal?.value || primaryFilters.portal.value === data.status) && matchesTriage(data, selectedTriage) &&
     includes("project", data.project) && includes("microservice", data.microservices) &&
     includes("req", data.req) && includes("type", data.requestType) && includes("status", data.status) &&
+    (!filters.reviewedDate?.value || colombiaDate(data.dateSort.checkedAt) === filters.reviewedDate.value) &&
+    (!filters.createdDate?.value || colombiaDate(data.dateSort.sentAt) === filters.createdDate.value) &&
     (blocked !== "only" || data.locked) && (blocked !== "hide" || !data.locked);
 }
+
+elements.tableFilters.reviewedDate.value = colombiaDate(Date.now());
+let reviewDateFollowsToday = true;
 
 const searchableFilterFields = ["project", "microservice", "req", "type", "status"];
 const searchChoices: Record<string, string[]> = {};
@@ -650,6 +660,48 @@ function updateFilterOptions(rows) {
 
 const narrowGrid = globalThis.matchMedia?.("(max-width: 960px)");
 const secondaryGridColumns = ["conversationStatus", "status", "deadline", "activity"];
+function azurePrUrl(value: string): string | null {
+  try {
+    const pr = new URL(value);
+    return pr.protocol === "https:" && !pr.username && !pr.password && !pr.port &&
+      /^(?:dev\.azure\.com|[a-z0-9-]+\.visualstudio\.com)$/.test(pr.hostname) &&
+      /\/pullrequest\/\d+\/?$/i.test(pr.pathname) ? pr.href : null;
+  } catch { return null; }
+}
+
+function prOverrideKey(req: string) {
+  return `req-monitor:pr-links:v1:${req}`;
+}
+
+function savedPrLinks(req: string): string[] {
+  try {
+    const urls: unknown = JSON.parse(localStorage.getItem(prOverrideKey(req)) ?? "null");
+    if (Array.isArray(urls) && urls.every((url) => typeof url === "string" && azurePrUrl(url))) return urls;
+  } catch { /* Use the monitored links when browser storage is unavailable. */ }
+  return [];
+}
+
+function dashboardPrLinks(req: string, result?: StoredResult): Set<string> {
+  const saved = savedPrLinks(req);
+  const links = new Set<string>();
+  for (const value of saved.length ? saved : result?.pullRequestUrls ?? []) {
+    const pr = azurePrUrl(value);
+    if (pr) links.add(pr);
+  }
+  if (!links.size && !result?.error && typeof result?.description === "string") {
+    const lines = result.description.split(/\r?\n/);
+    const repos = lines.flatMap((line) => /^\s*Url azure\s*:\s*(\S+)\s*$/i.exec(line)?.[1] ?? []);
+    const ids = lines.flatMap((line) => /^\s*C[oó]digo de pull\s*request\s*:\s*(\d+)\s*$/i.exec(line)?.[1] ?? []);
+    if (repos.length === 1 && ids.length === 1) {
+      const repo = /^https:\/\/dev\.azure\.com(\/[^/?#\\]+\/[^/?#\\]+\/_git\/[^/?#\\]+)\/?$/i.exec(repos[0]);
+      if (repo && repo[1].slice(1).split("/").every((segment) => !/^(?:\.|%2e){1,2}$/i.test(segment))) {
+        links.add(new URL(`https://dev.azure.com${repo[1]}/pullrequest/${ids[0]}`).href);
+      }
+    }
+  }
+  return links;
+}
+
 const gridOptions = {
   styleNonce: document.querySelector('meta[name="ag-grid-style-nonce"]')?.getAttribute?.("content"),
   theme: typeof agGrid !== "undefined" ? agGrid.themeQuartz.withParams({
@@ -659,13 +711,8 @@ const gridOptions = {
     fontFamily: "inherit", fontSize: 14, spacing: 6,
   }) : undefined,
   postSortRows: ({ nodes }) => {
-    let priorityCount = 0;
-    for (let index = 0; index < nodes.length; index++) {
-      if (nodes[index].data?.operationsComment && !nodes[index].data.locked) {
-        nodes.splice(priorityCount, 0, nodes.splice(index, 1)[0]);
-        priorityCount++;
-      }
-    }
+    const group = (node) => node.data?.locked ? 2 : node.data?.operationsComment ? 0 : 1;
+    nodes.sort((a, b) => group(a) - group(b));
   },
   columnDefs: [
     { headerName: "REQ / Microservicio", field: "req", minWidth: 118, flex: 2, autoHeight: true,
@@ -679,8 +726,12 @@ const gridOptions = {
           ? `<button class="req-service service-copy" data-copy="${services}" type="button" aria-label="${serviceLabel}: ${services}" title="${serviceLabel}: ${services}"><span>${services}</span>${actionIcon("copy")}</button>`
           : `<span class="req-service" title="${escapeHtml(data.detail)}">${escapeHtml(data.detail)}</span>`;
         return `<div class="req-identity"><div class="req-id-line"><button class="req-number req-copy" data-copy="${escapeHtml(data.req)}" type="button" aria-label="Copiar ${escapeHtml(data.req)}" title="Copiar número de REQ">${escapeHtml(data.req)}</button>${data.locked ? `<span class="locked-mark" role="img" aria-label="Bloqueada" title="Bloqueada">${actionIcon("lock")}</span>` : ""}</div>${service}<span class="req-title" title="${escapeHtml(metadata)}">${escapeHtml(metadata)}</span>
-        ${data.missingTags.length ? `<div class="req-missing-tags">${data.missingTags.map((label) => `<span class="missing-tag">${escapeHtml(label)}</span>`).join("")}</div>` : ""}
-        ${narrowGrid?.matches ? `<div class="compact-row-meta">${conversationCell(data)}${portalCell(data)}${deadlineCell(data)}${activityCell(data)}</div>` : ""}</div>`;
+        ${narrowGrid?.matches ? `<div class="compact-row-meta">
+          <div><span class="compact-field-label">Conversación</span>${conversationCell(data)}</div>
+          <div><span class="compact-field-label">Portal</span>${portalCell(data)}</div>
+          <div><span class="compact-field-label">Plazo</span>${deadlineCell(data)}</div>
+          <div><span class="compact-field-label">Última actividad</span>${activityCell(data)}</div>
+        </div>` : ""}</div>`;
       } },
     { headerName: "Conversación", field: "conversationStatus", hide: narrowGrid?.matches, minWidth: 168, flex: 1.2,
       cellRenderer: ({ data }) => data ? conversationCell(data) : "" },
@@ -706,12 +757,15 @@ const gridOptions = {
         const portal = url === "#"
           ? `<button class="menu-item" type="button" aria-label="Enlace de MiAsistencia360 no disponible" disabled>${actionIcon("portal")} Portal no disponible</button>`
           : `<a class="menu-item" href="${url}" target="_blank" rel="noopener noreferrer" aria-label="Abrir ${req} en MiAsistencia360">${actionIcon("portal")} Abrir en el portal</a>`;
+        const azureLinks = Array.from(dashboardPrLinks(data.req, data.result), (pr) =>
+          `<a class="menu-item" href="${escapeHtml(pr)}" target="_blank" rel="noopener noreferrer">${actionIcon("portal")} Abrir pull request</a>`).join("");
         return `<div class="row-actions">
           <button class="icon-action" data-details="${req}" type="button" aria-label="Ver detalles de ${req}" title="Ver detalles">${actionIcon("details")}</button>
           <button class="icon-action" type="button" aria-label="Más acciones para ${req}" title="Más acciones" popovertarget="${menuId}">${actionIcon("more")}</button>
           <div class="row-menu" id="${menuId}" popover aria-label="Acciones para ${req}">
             <button class="menu-item" data-query="${req}" type="button" aria-label="Consultar ${req}" aria-busy="${state.queryPendingReq === data.req}" ${state.queryPendingReq === data.req ? "disabled" : ""}>${actionIcon("query")} Consultar ahora</button>
             ${portal}
+            ${azureLinks}
             <button class="menu-item" data-lock="${req}" data-locked="${data.locked}" type="button" aria-label="${data.locked ? "Desbloquear" : "Bloquear"} ${req}" ${data.lockActionDisabled ? "disabled" : ""}>${actionIcon(data.locked ? "lock" : "unlock")} ${data.locked ? "Desbloquear" : "Bloquear"}</button>
             <button class="menu-item menu-danger" data-delete="${req}" type="button" aria-label="Borrar ${req}">${actionIcon("delete")} Eliminar del monitoreo</button>
           </div>
@@ -728,7 +782,7 @@ const gridOptions = {
       control.focus();
     }
   },
-  isExternalFilterPresent: () => selectedTriage !== "all" || Object.values({ ...primaryFilters, ...elements.tableFilters }).some((input: any) =>
+  isExternalFilterPresent: () => Boolean(latestReqFilter?.checked) || selectedTriage !== "all" || Object.values({ ...primaryFilters, ...elements.tableFilters }).some((input: any) =>
     input?.value && input.value !== "all"),
   doesExternalFilterPass: ({ data }) => Boolean(data && matchesTableFilters(data)),
   rowSelection: { mode: "multiRow", checkboxes: ({ node }) => !node.data?.locked,
@@ -738,13 +792,13 @@ const gridOptions = {
   onSelectionChanged: () => updateRunSelection(),
   rowClassRules: {
     "req-active": ({ data }) => data?.active === true,
-    "req-due-soon": ({ data }) => data?.deadlineSignal === "near",
+    "req-due-soon": ({ data }) => dueSoon(data?.deadlineSignal),
     "req-overdue": ({ data }) => data?.deadlineSignal === "overdue",
   },
   getRowId: ({ data }) => data.req,
   pagination: true,
-  paginationPageSize: 10,
-  paginationPageSizeSelector: [10, 25, 50],
+  paginationPageSize: 15,
+  paginationPageSizeSelector: [10, 15, 25, 50],
   animateRows: false,
   domLayout: "autoHeight",
   rowHeight: 61,
@@ -766,8 +820,13 @@ function portalCell(data) {
   return `<div class="status-stack"><span class="badge portal-status ${portalStatusTone(data.result)}" title="${escapeHtml(data.status)}">${escapeHtml(data.status)}</span>${closureBadge(data.result)}</div>`;
 }
 
+function dueSoon(signal) {
+  return signal === "near" || signal === "today";
+}
+
 function deadlineAlert(data) {
   return data.deadlineSignal === "near" ? "Vence en menos de 24 horas" :
+    data.deadlineSignal === "today" ? "Vence hoy" :
     data.deadlineSignal === "overdue" ? "Plazo vencido" :
     data.deadlineSignal === "date-past-unconfirmed" ? "Fecha indicada ya pasó · vigencia sin confirmar" : "";
 }
@@ -775,7 +834,7 @@ function deadlineAlert(data) {
 function deadlineCell(data) {
   const alert = deadlineAlert(data);
   return `<div class="cell-stack"><span class="req-review-date" title="${escapeHtml(data.deadline)}">${escapeHtml(data.deadline)}</span>
-    ${alert ? `<span class="deadline-note ${escapeHtml(data.deadlineSignal)}" title="${escapeHtml(alert)}">${data.deadlineSignal === "near" ? actionIcon("clock") : ""}${escapeHtml(alert)}</span>` : ""}</div>`;
+    ${alert ? `<span class="deadline-note ${escapeHtml(data.deadlineSignal)}" title="${escapeHtml(alert)}">${dueSoon(data.deadlineSignal) ? actionIcon("clock") : ""}${escapeHtml(alert)}</span>` : ""}</div>`;
 }
 
 function activityCell(data) {
@@ -802,11 +861,13 @@ function updateGridCount() {
 
 function clearTableFilters() {
   if (!gridApi) return;
+  reviewDateFollowsToday = false;
   closeSearchOptions();
   selectedTriage = "all";
+  if (latestReqFilter) latestReqFilter.checked = false;
   for (const input of Object.values(primaryFilters)) if (typeof input?.value === "string") input.value = "";
   for (const [field, input] of Object.entries(elements.tableFilters)) {
-    if (input) (input as HTMLInputElement).value = field === "blocked" ? "hide" : "";
+    if (input) (input as HTMLInputElement).value = field === "blocked" ? "all" : "";
   }
   gridApi.setFilterModel(null);
   gridApi.setGridOption("quickFilterText", "");
@@ -832,6 +893,16 @@ function inferredProject(result: StoredResult | null, configuredReqs: string[], 
   return project;
 }
 
+function latestMicroserviceKeys(result: StoredResult | null | undefined): string[] {
+  const type = result?.requestDetails?.requestType?.trim().toLocaleLowerCase("es-CO");
+  if (!type) return [];
+  return Array.isArray(result?.microservices)
+    ? result.microservices.filter((name) => typeof name === "string")
+      .map((name) => name.trim().toLocaleLowerCase("es-CO")).filter(Boolean)
+      .map((name) => JSON.stringify([name, type]))
+    : [];
+}
+
 function renderRows(reqs: string[], results: StoredResult[], progress: DashboardPayload["progress"] = null, monitor: DashboardPayload["monitor"] | null = null) {
   const byReq = new Map<string, StoredResult>(results.map((result) => [result.req, result]));
   state.resultsByReq = byReq;
@@ -850,10 +921,19 @@ function renderRows(reqs: string[], results: StoredResult[], progress: Dashboard
     updateFilterCount(reqs.length, 0);
     return;
   }
+  const latestByMicroservice = new Map<string, number>();
+  const createdAt = new Map<string, number>();
+  for (const req of reqs) {
+    const result = byReq.get(req);
+    const time = sortTimestamp(result?.sentAt);
+    createdAt.set(req, time);
+    if (time) for (const key of latestMicroserviceKeys(result)) {
+      latestByMicroservice.set(key, Math.max(time, latestByMicroservice.get(key) ?? time));
+    }
+  }
   const rowData = [...reqs].reverse().map((req) => {
     const result = byReq.get(req) || null;
     const comments = result?.comments ?? [];
-    const selectedTags = Array.isArray(state.missingTags[req]) ? state.missingTags[req] : [];
     const inferred = inferredProject(result, reqs, byReq);
     const inRun = progress?.startedAt && progress.startedAt === monitor?.startedAt;
     const inScope = !monitor?.selectedReqs || monitor.selectedReqs.includes(req);
@@ -863,9 +943,12 @@ function renderRows(reqs: string[], results: StoredResult[], progress: Dashboard
     const requesterTime = sortTimestamp(requesterReplyTime);
     const operationsTime = sortTimestamp(operationsReplyTime);
     const activity = mostRecentReply(result, requesterReplyTime, operationsReplyTime);
+    const sentAt = createdAt.get(req) ?? 0;
+    const keys = latestMicroserviceKeys(result);
     return {
       req, result,
-      missingTags: MISSING_TAG_OPTIONS.filter((option) => selectedTags.includes(option.id)).map((option) => option.label),
+      supersededByCreationDate: Boolean(sentAt && keys.length &&
+        keys.every((key) => (latestByMicroservice.get(key) ?? sentAt) > sentAt)),
       locked: Boolean(state.dashboard?.lockedReqs?.includes(req)),
       lockActionDisabled: Boolean(state.dashboard?.monitor?.activeTask),
       project: result?.projectName?.trim() || (inferred ? `${inferred} (inferido)` : "Proyecto no disponible"),
@@ -880,7 +963,7 @@ function renderRows(reqs: string[], results: StoredResult[], progress: Dashboard
        sentAt: result?.sentAt || "Fecha no disponible",
        requestType: result?.requestDetails?.requestType || "Tipo no disponible",
        dateSort: {
-         sentAt: sortTimestamp(result?.sentAt), requesterReply: requesterTime,
+         sentAt, requesterReply: requesterTime,
          operationsReply: operationsTime,
          checkedAt: sortTimestamp(result?.checkedAt),
          deadline: statedDeadline(result, true) === "Plazo inactivo" ? 0 :
@@ -960,6 +1043,7 @@ function renderStoredConversation(result) {
 
 function renderStoredDetails(result) {
   const inferred = inferredProject(result, state.dashboard?.reqs ?? [], state.resultsByReq);
+  const reviewer = operationsReviewerName(result?.latestOperationsComment);
   const statusFields = [
     ["Estado del portal", result?.status],
     ["Estado de conversación (calculado)", result?.conversationStatus],
@@ -974,7 +1058,7 @@ function renderStoredDetails(result) {
     ["Tipo de cliente", result?.requestDetails?.clientType],
   ];
   const requesterFields = [
-    ["Solicitante", result?.requester],
+    ["Solicitante", result?.requester, "person-name"],
     ["ID de usuario", result?.requesterUserId],
     ["Correo electrónico", result?.requesterEmail],
     ["Teléfono", result?.requesterPhone],
@@ -985,13 +1069,17 @@ function renderStoredDetails(result) {
     ["Última revisión", result?.checkedAt ? formatDate(result.checkedAt) : null],
     ["Última respuesta del usuario", latestRequesterReplyTime(result)],
     ["Última respuesta de Operaciones", latestOperationsReplyTime(result)],
+    ...(reviewer ? [["Revisor de Operaciones", reviewer, "person-name"]] : []),
     [result?.estimatedDeadlineDate ? "Plazo estimado" : "Plazo indicado", statedDeadline(result)],
     ...(typeof result?.error === "string" && result.error.trim()
       ? [["Error de consulta", webError(result.error)]] : []),
   ];
-  const detailsSection = (heading, fields) => `<details class="details-section details-disclosure">
+  const pullRequestField = dashboardPrLinks(result.req, result).size
+    ? `<div class="req-pr-field"><dt>Pull request</dt><dd><button class="secondary" type="button" data-edit-pr>Editar enlace del PR</button></dd></div>`
+    : "";
+  const detailsSection = (heading, fields, extraFields = "") => `<details class="details-section details-disclosure">
     <summary>${heading}</summary>
-    <dl class="result-grid">${fields.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(available(value))}</dd></div>`).join("")}</dl>
+    <dl class="result-grid">${fields.map(([label, value, role]) => `<div${role === "person-name" ? ' class="person-field"' : ""}><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(available(value))}</dd></div>`).join("")}${extraFields}</dl>
   </details>`;
   const service = result?.microservices?.filter(Boolean).join(", ") || result?.title;
   const project = result?.projectName?.trim() || inferred;
@@ -1010,28 +1098,17 @@ function renderStoredDetails(result) {
       ${summaryBits.length ? `<p>${escapeHtml(summaryBits.join(" · "))}</p>` : ""}
       <div class="details-badges"><span class="badge ${statusClass(result?.conversationStatus)}">${escapeHtml(available(result?.conversationStatus))}</span><span class="badge portal-status ${portalStatusTone(result)}">Portal: ${escapeHtml(portalStatusLabel(result))}</span>${closureBadge(result)}</div>
       <dl class="detail-highlights">
-        <div><dt>Plazo</dt><dd>${escapeHtml(statedDeadline(result))}</dd>${alert ? `<span class="deadline-note ${signal}">${escapeHtml(alert)}</span>` : ""}</div>
-        <div><dt>Última actividad</dt><dd>${escapeHtml(activity.label)}</dd>${activity.author ? `<span class="activity-author">${escapeHtml(activity.author)}</span>` : ""}</div>
+        <div><dt>Plazo</dt><dd>${escapeHtml(statedDeadline(result))}${alert ? `<span class="deadline-note ${signal}">${escapeHtml(alert)}</span>` : ""}</dd></div>
+        <div><dt>Última actividad</dt><dd>${escapeHtml(activity.label)}${activity.author ? `<span class="activity-author">${escapeHtml(activity.author)}</span>` : ""}</dd></div>
       </dl>
     </div>
-    <section class="details-section details-missing-tags">
-      <h3>Faltantes</h3>
-      <p>Marcá únicamente los faltantes confirmados para esta REQ.</p>
-      <form class="missing-tags-form">
-        <div class="missing-tag-options">${MISSING_TAG_OPTIONS.map((option) => `<label class="missing-tag-option">
-          <input type="checkbox" name="missingTag" value="${option.id}" ${state.missingTags[result.req]?.includes(option.id) ? "checked" : ""}>
-          <span>${escapeHtml(option.label)}</span>
-        </label>`).join("")}</div>
-        <button class="secondary" type="submit">Guardar faltantes</button>
-      </form>
-    </section>
     <details class="details-section details-disclosure">
       <summary>Archivos adjuntos (${attachments.length})</summary>
       ${attachments.length ? `<div class="attachment-grid compact">${attachments.map(renderDetailsAttachment).join("")}</div>` :
         '<p class="conversation-empty">No hay archivos adjuntos en los datos guardados.</p>'}
     </details>
     ${detailsSection("Seguimiento y plazos", [...statusFields, ...trackingFields])}
-    ${detailsSection("Datos de la solicitud", [["Título", result?.title], ...requestFields])}
+    ${detailsSection("Datos de la solicitud", [["Título", result?.title], ...requestFields], pullRequestField)}
     ${detailsSection("Solicitante", requesterFields)}
     ${renderStoredConversation(result)}
     <details class="details-section details-narrative details-disclosure">
@@ -1052,8 +1129,8 @@ function toggleDetails(button) {
 }
 
 function renderDashboard(data: DashboardPayload) {
+  if (reviewDateFollowsToday) elements.tableFilters.reviewedDate.value = colombiaDate(Date.now());
   state.dashboard = data;
-  state.missingTags = data.missingTags ?? {};
   renderAuthStatus(data.auth);
   updateMonitor(data.monitor, data.schedule, data.progress, data.reqs);
   const outsideHoursEnabled = data.settings?.allowOutsideHoursRuns === true;
@@ -1062,6 +1139,7 @@ function renderDashboard(data: DashboardPayload) {
   if (elements.intervalInput && document.activeElement !== elements.intervalInput) {
     elements.intervalInput.value = String(data.settings?.intervalMinutes ?? data.schedule?.intervalMinutes ?? 15);
   }
+  if (data.settings?.teamsWebhook) renderTeamsDestinations(data.settings.teamsWebhook.count);
   renderRows(data.reqs, data.results, data.progress, data.monitor);
   updateProgressPolling(Boolean(data.monitor?.running));
   const monitor = data.monitor;
@@ -1283,12 +1361,105 @@ elements.credentialsButton.addEventListener("click", () => {
 });
 
 const copyStatus = document.querySelector("#create-req-copy-status");
-const messagePreview = document.querySelector(".creation-message");
+const messagePreview = document.querySelector("#static-analysis-guide .creation-message");
 const messageEditor = document.querySelector("#creation-message-editor");
 const messageInput = document.querySelector("#creation-message-input");
 const messageActions = document.querySelector("#creation-message-actions");
 const defaultMessage = messagePreview.textContent.trim();
 const messageStorageKey = "req-monitor:static-analysis-message:v1";
+const ssdGuide = document.querySelector("#ssd-guide");
+const ssdForm = document.querySelector("#ssd-form") as HTMLFormElement;
+const ssdPreview = document.querySelector("#ssd-description");
+const ssdCopyStatus = document.querySelector("#ssd-copy-status");
+const ssdChoice = document.querySelector("#ssd-choice");
+
+for (const [script, filename, source] of [
+  ["static-analysis-script", "static-analysis-req.user.js", staticAnalysisScript],
+  ["ssd-script", "ssd-code-req.user.js", ssdScript],
+]) {
+  const status = document.getElementById(`${script}-status`);
+  document.getElementById(`copy-${script}`).addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(source);
+      status.dataset.state = "success";
+      status.textContent = "Script copiado";
+    } catch {
+      status.dataset.state = "error";
+      status.textContent = "No se pudo copiar el script. Podés descargarlo.";
+    }
+  });
+  elements.createReqDialog.addEventListener("close", () => {
+    status.textContent = "";
+    delete status.dataset.state;
+  });
+  document.getElementById(`download-${script}`).addEventListener("click", () => {
+    const url = URL.createObjectURL(new Blob([source], { type: "text/plain;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+  });
+}
+
+function renderSsdDescription() {
+  const fields = new FormData(ssdForm);
+  const value = (name: string) => String(fields.get(name) ?? "").trim();
+  const service = value("service");
+  const organization = value("organization");
+  const azureUrl = service && organization
+    ? `https://dev.azure.com/OrgClaroColombia/${encodeURIComponent(organization)}/_git/${encodeURIComponent(service)}`
+    : "";
+  const hour = Number(new Intl.DateTimeFormat("en", {
+    timeZone: "America/Bogota", hour: "numeric", hourCycle: "h23",
+  }).format(new Date()));
+  const preset = value("notePreset") === "environment-only"
+    ? "Solo se modificaron variables de entorno. Si corresponde, solicitamos enfocar la revisión en este cambio y aplicar los controles requeridos."
+    : "";
+  const note = [preset, value("note")].filter(Boolean).join("\n");
+  const description = [
+    hour < 12 ? "Buenos días," : "Buenas tardes,",
+    "",
+    "Solicito amablemente la validación de la documentación de estándares del microservicio.",
+    "",
+    `Nombre de microservicio: ${service}`,
+    `Tecnología de compilación: ${value("technology")}`,
+    `Url azure: ${azureUrl}`,
+    "Rama: qa",
+    `Código de pullrequest: ${value("pullRequest")}`,
+    "",
+    `Proyecto: ${value("project")}`,
+    ...(note ? ["", `Nota: ${note}`] : []),
+  ].join("\n");
+  ssdPreview.textContent = description;
+  return description;
+}
+
+ssdChoice.addEventListener("click", () => {
+  elements.createReqChoices.hidden = true;
+  ssdGuide.hidden = false;
+  renderSsdDescription();
+  document.querySelector("#ssd-service").focus();
+});
+document.querySelector("#ssd-back").addEventListener("click", () => {
+  ssdGuide.hidden = true;
+  elements.createReqChoices.hidden = false;
+  ssdChoice.focus();
+});
+ssdForm.addEventListener("input", () => {
+  ssdCopyStatus.textContent = "";
+  renderSsdDescription();
+});
+ssdForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!ssdForm.reportValidity()) return;
+  try {
+    await navigator.clipboard.writeText(renderSsdDescription());
+    ssdCopyStatus.textContent = "Descripción copiada";
+  } catch {
+    ssdCopyStatus.textContent = "No se pudo copiar la descripción";
+  }
+});
 
 function closeMessageEditor() {
   messageEditor.hidden = true;
@@ -1366,33 +1537,13 @@ elements.createReqDialog.addEventListener("close", () => {
   delete copyStatus.dataset.state;
   closeMessageEditor();
   elements.staticAnalysisGuide.hidden = true;
+  ssdGuide.hidden = true;
+  ssdCopyStatus.textContent = "";
   elements.createReqChoices.hidden = false;
   elements.createReqButton.focus();
 });
 
 document.querySelector("#req-details-close").addEventListener("click", () => elements.detailsDialog.close());
-
-elements.detailsDialog.addEventListener("submit", async (event) => {
-  const form = event.target;
-  if (!form.matches(".missing-tags-form")) return;
-  event.preventDefault();
-  const req = elements.detailsDialog.dataset.req;
-  if (!req) return;
-  const button = form.querySelector('button[type="submit"]');
-  if (button.disabled) return;
-  const tags = [...form.querySelectorAll('input[name="missingTag"]:checked')].map((input) => input.value);
-  button.disabled = true;
-  setLoading(button, true);
-  try {
-    await api(`/api/reqs/${encodeURIComponent(req)}/missing-tags`, {
-      method: "PUT", body: JSON.stringify({ tags }),
-    });
-    elements.detailsDialog.close();
-    await loadDashboard();
-    toast("Faltantes guardados");
-  } catch (error) { toast(errorMessage(error)); }
-  finally { button.disabled = false; setLoading(button, false); }
-});
 
 document.querySelector("#credentials-cancel").addEventListener("click", () => {
   document.querySelector("#credentials-password").value = "";
@@ -1449,6 +1600,97 @@ elements.addForm.addEventListener("submit", async (event) => {
   finally { button.disabled = false; setLoading(button, false); }
 });
 
+const teamsForm = document.querySelector("#teams-settings-form") as HTMLFormElement;
+const teamsSlot = document.querySelector("#teams-destination-slot") as HTMLSelectElement;
+const teamsInput = document.querySelector("#teams-destination-url") as HTMLInputElement;
+const teamsSave = teamsForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+const teamsCount = document.querySelector("#teams-destination-count");
+let renderedTeamsCount = -1;
+
+const teamsReveal = document.querySelector("#teams-reveal") as HTMLButtonElement;
+const teamsSavedUrls = document.querySelector("#teams-saved-urls") as HTMLOListElement;
+let teamsRevealRequest: AbortController | undefined;
+
+function hideTeamsUrls() {
+  teamsRevealRequest?.abort();
+  teamsRevealRequest = undefined;
+  teamsSavedUrls.replaceChildren();
+  teamsSavedUrls.hidden = true;
+  teamsReveal.setAttribute("aria-expanded", "false");
+  teamsReveal.textContent = "Mostrar URLs completas";
+  teamsReveal.disabled = renderedTeamsCount < 1;
+}
+
+teamsReveal.addEventListener("click", async () => {
+  if (!teamsSavedUrls.hidden) return hideTeamsUrls();
+  const request = new AbortController();
+  teamsRevealRequest = request;
+  teamsReveal.disabled = true;
+  try {
+    const response = await fetch("/api/settings/teams-webhook/reveal", {
+      method: "POST", cache: "no-store", signal: request.signal,
+    });
+    if (!response.ok) throw new Error("No se pudieron mostrar las URLs de Teams");
+    const { urls } = await response.json() as { urls: string[] };
+    if (teamsRevealRequest !== request || !teamsForm.closest("dialog")?.open) return;
+    for (const url of urls) {
+      const item = document.createElement("li");
+      item.textContent = url;
+      teamsSavedUrls.append(item);
+    }
+    teamsSavedUrls.hidden = false;
+    teamsReveal.setAttribute("aria-expanded", "true");
+    teamsReveal.textContent = "Ocultar URLs";
+  } catch {
+    if (!request.signal.aborted) toast("No se pudieron mostrar las URLs de Teams");
+  } finally {
+    if (teamsRevealRequest === request) {
+      teamsRevealRequest = undefined;
+      teamsReveal.disabled = renderedTeamsCount < 1;
+    }
+  }
+});
+
+function renderTeamsDestinations(count: number) {
+  if (count === renderedTeamsCount) return;
+  renderedTeamsCount = count;
+  hideTeamsUrls();
+  teamsCount.textContent = `${count} de 10 destinos configurados`;
+  teamsSlot.replaceChildren(...Array.from({ length: count }, (_, index) =>
+    new Option(`Reemplazar destino ${index + 1}`, String(index))));
+  if (count < 10) {
+    teamsSlot.add(new Option("Agregar destino", "append"));
+    teamsSlot.value = "append";
+  }
+  teamsSlot.disabled = false;
+  teamsSave.disabled = false;
+}
+
+teamsForm.closest("dialog")?.addEventListener("close", () => {
+  teamsInput.value = "";
+  hideTeamsUrls();
+});
+teamsForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (teamsSave.disabled) return;
+  const slot = teamsSlot.value === "append" ? "append" : Number(teamsSlot.value);
+  teamsSave.disabled = true;
+  try {
+    const { teamsWebhook } = await api<{ teamsWebhook: { count: number } }>("/api/settings/teams-webhook", {
+      method: "PUT",
+      body: JSON.stringify({ slot, url: teamsInput.value }),
+    });
+    teamsInput.value = "";
+    hideTeamsUrls();
+    renderTeamsDestinations(teamsWebhook.count);
+    toast("Destino de Teams guardado");
+  } catch (error) {
+    toast(errorMessage(error));
+  } finally {
+    teamsSave.disabled = false;
+  }
+});
+
 elements.intervalForm?.addEventListener("submit", async (event) => {
   event.preventDefault();
   const value = Number(elements.intervalInput.value);
@@ -1484,6 +1726,40 @@ for (const container of [elements.queryResult, elements.detailsContent]) {
     if (copy) copyReq(copy.dataset.copy);
   });
 }
+
+const prEditor = document.querySelector("#pr-link-dialog") as HTMLDialogElement;
+const prEditorForm = document.querySelector("#pr-link-form") as HTMLFormElement;
+const prEditorInput = document.querySelector("#pr-link-urls") as HTMLTextAreaElement;
+const prEditorError = document.querySelector("#pr-link-error") as HTMLElement;
+let editingPr: string | null = null;
+prEditorForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!editingPr) return;
+  const urls = prEditorInput.value.split(/\r?\n/).map((url) => url.trim()).filter(Boolean).map(azurePrUrl);
+  if (!urls.length || urls.some((url) => !url)) {
+    prEditorError.textContent = "Ingresa una URL válida de pull request de Azure DevOps por línea.";
+    return;
+  }
+  try {
+    localStorage.setItem(prOverrideKey(editingPr), JSON.stringify([...new Set(urls)]));
+  } catch {
+    prEditorError.textContent = "No se pudieron guardar los enlaces en este navegador.";
+    return;
+  }
+  prEditor.close();
+  gridApi?.refreshCells({ force: true, columns: ["actions"] });
+});
+
+elements.detailsContent.addEventListener("click", (event) => {
+  if (!event.target.closest("[data-edit-pr]")) return;
+  const req = elements.detailsDialog.dataset.req;
+  const result = state.resultsByReq.get(req);
+  if (!result) return;
+  editingPr = req;
+  prEditorInput.value = Array.from(dashboardPrLinks(req, result)).join("\n");
+  prEditorError.textContent = "";
+  prEditor.showModal();
+});
 
 elements.list.addEventListener("click", async (event) => {
   const copyButton = event.target.closest("[data-copy]");
@@ -1538,29 +1814,21 @@ elements.list.addEventListener("click", async (event) => {
 elements.run.addEventListener("click", () => runManualMonitor(selectedReqs()));
 elements.runAll.addEventListener("click", runAllReqs);
 elements.clearFilters.addEventListener("click", clearTableFilters);
-const themeButton = document.querySelector("#theme-button");
-function setTheme(theme: "light" | "dark") {
-  document.documentElement.dataset.theme = theme;
-  themeButton.textContent = theme === "dark" ? "Tema claro" : "Tema oscuro";
-  themeButton.setAttribute("aria-pressed", String(theme === "light"));
-}
-try { setTheme(window.localStorage.getItem("req-workspace-theme") === "light" ? "light" : "dark"); }
-catch { setTheme("dark"); }
-themeButton.addEventListener("click", () => {
-  const theme = document.documentElement.dataset.theme === "light" ? "dark" : "light";
-  setTheme(theme);
-  try { window.localStorage.setItem("req-workspace-theme", theme); } catch { /* theme is still applied */ }
-});
 narrowGrid?.addEventListener("change", ({ matches }) => {
   gridApi?.setColumnsVisible(secondaryGridColumns, !matches);
   gridApi?.refreshCells({ force: true, columns: ["req"] });
   gridApi?.resetRowHeights();
 });
 for (const input of Object.values(primaryFilters)) input?.addEventListener("input", () => gridApi?.onFilterChanged());
+latestReqFilter?.addEventListener("change", () => gridApi?.onFilterChanged());
 for (const button of document.querySelectorAll("[data-triage]")) {
   button.addEventListener("click", () => {
     const group = button.dataset.triage;
     selectedTriage = selectedTriage === group ? "all" : group;
+    if (reviewDateFollowsToday) {
+      reviewDateFollowsToday = false;
+      elements.tableFilters.reviewedDate.value = "";
+    }
     gridApi?.onFilterChanged();
   });
 }
@@ -1573,6 +1841,7 @@ document.querySelector("#active-filters").addEventListener("click", async (event
     const input = primaryFilters[key] ?? elements.tableFilters[key];
     if (!input) return;
     input.value = key === "blocked" ? "all" : "";
+    if (key === "reviewedDate") reviewDateFollowsToday = false;
     if (key === "project") updateFilterOptions(availableFilterRows);
   }
   gridApi?.onFilterChanged();
@@ -1637,6 +1906,14 @@ for (const field of searchableFilterFields) {
   });
 }
 elements.tableFilters.blocked.addEventListener("change", () => gridApi?.onFilterChanged());
+for (const field of ["reviewedDate", "createdDate"]) {
+  const onDateChange = () => {
+    if (field === "reviewedDate") reviewDateFollowsToday = false;
+    gridApi?.onFilterChanged();
+  };
+  elements.tableFilters[field].addEventListener("input", onDateChange);
+  elements.tableFilters[field].addEventListener("change", onDateChange);
+}
 document.addEventListener("pointerdown", (event) => {
   if (openSearchField && !event.target.closest(`.search-filter[data-filter="${openSearchField}"]`)) closeSearchOptions();
 });

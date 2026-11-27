@@ -12,10 +12,19 @@ export function closureOutcome(status: string | null | undefined, operationsText
   const rejected = /\bno se (?:aprueba|aprob[oó])(?=\s|[.,;:!?]|$)/i.test(text) ||
     /\b(?:se procede al cierre|se cierra|cerramos (?:el )?caso|cierre del caso)\b.{0,180}/i.test(text) &&
     negativeReason.test(text);
-  const approved = /\b(?:validaci[oó]n (?:aprobada|exitosa|satisfactoria)|(?<!no )se aprob[oó] (?:la )?(?:validaci[oó]n|solicitud)|solicitud aprobada|sin observaciones)\b/i.test(approvalText);
-  if (approved && (rejected || negativeReason.test(text))) return "unknown";
-  if (rejected) return "needs_correction";
-  if (approved && !/\b(?:no|sin|si)\s+(?:se\s+)?(?:aprob[oó]|aprueba|validaci[oó]n aprobada)\b/i.test(text)) return "approved";
+  const closedWithoutReply = /(?:^|[.!?:,]\s+)se da cierre (?:al|a la) req\b[^.!?]{0,100}\bsla\b[^.!?]{0,100}\bdebido a que no se recibi[oó] respuesta por parte del (?:usuario|solicitante)\b/i.test(approvalText);
+  const pullRequestNotApproved = /(?:^|[.!?:]\s+|\bya que\s+)el pull request(?: del servicio)? no fue aprobado(?=[.,;:!?]|$)/i.test(approvalText);
+  const hasObservations = rejected || closedWithoutReply || pullRequestNotApproved;
+  const approved = /\b(?:validaci[oó]n (?:aprobada|exitosa|satisfactoria)|(?<!no )se aprob[oó] (?:(?:la )?(?:validaci[oó]n|solicitud)|el pull request)|solicitud aprobada|se realiza la aprobaci[oó]n del pull request|sin observaciones)\b/i.test(approvalText);
+  const staticAnalysisApproved = /\bse realiz[oó] el an[aá]lisis de c[oó]digo est[aá]tico\b/i.test(approvalText) &&
+    /\bno se identific[oó] ninguna vulnerabilidad\b/i.test(approvalText) &&
+    /\bse puede dar continuidad al proceso\b/i.test(approvalText) &&
+    !/\b(?:no|si) se realiz[oó] el an[aá]lisis de c[oó]digo est[aá]tico\b|\bsi no se identific[oó] ninguna vulnerabilidad\b|\b(?:no|si) se puede dar continuidad al proceso\b/i.test(text);
+  const documentationApproved = /(?:^|[.!?:]\s+|\b(?:buen d[ií]a|buenas tardes)\s+)se realiza la validaci[oó]n correcta de la documentaci[oó]n del servicio solicitado\.\s+(?:nota:\s+)?se completa el pull request solicitado(?: #?\d+)?(?=[.,;:!?]|$|\s+--\s*revisa:)/i.test(approvalText);
+  if ((approved || staticAnalysisApproved || documentationApproved) && (hasObservations || negativeReason.test(text))) return "unknown";
+  if (hasObservations) return "needs_correction";
+  if (approved && !/\b(?:no|sin|si)\s+(?:se\s+)?(?:aprob[oó]|aprueba|validaci[oó]n aprobada|realiza la aprobaci[oó]n del pull request)(?=\s|[.,;:!?]|$)/i.test(text)) return "approved";
+  if (staticAnalysisApproved || documentationApproved) return "approved";
   return "unknown";
 }
 

@@ -12,6 +12,8 @@ services:
         required: false
     environment:
       MONITOR_API_HOST: 0.0.0.0
+      # The published port below is loopback-only; Docker forwards it through the bridge gateway.
+      MONITOR_TEAMS_TRUST_DOCKER_GATEWAY: "true"
       MONITOR_API_PORT: 8787
       MONITOR_INTERVAL_MINUTES: ${MONITOR_INTERVAL_MINUTES:-15}
       MONITOR_RUN_ON_START: ${MONITOR_RUN_ON_START:-true}

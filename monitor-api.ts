@@ -6,7 +6,8 @@ import path from "node:path";
 import Holidays from "date-holidays";
 import { chromium } from "playwright";
 import { authFilePath, loadAuthEnvironment, localAuthStatus, saveAuthSession, validateUsername } from "./auth-session.js";
-import { monitorAuthErrorDetector } from "./monitor-auth.js";
+import { createAccessWarning, monitorAuthErrorDetector, savedSessionVersion } from "./monitor-auth.js";
+import { postToTeams, teamsDestinations } from "./monitor-req.js";
 import { readMonitorProgress } from "./monitor-progress.js";
 import { eligibleReqs, isValidReviewTime, lockedReqs } from "./finalized-req-lock.js";
 import { repositoryRequestMicroservices } from "./req-details.js";
@@ -17,10 +18,24 @@ loadAuthEnvironment();
 
 const HOST = process.env.MONITOR_API_HOST ?? "127.0.0.1";
 const PORT = Number(process.env.MONITOR_API_PORT ?? "8787");
+const teamsDockerGateway = (() => {
+  if (process.env.MONITOR_TEAMS_TRUST_DOCKER_GATEWAY !== "true") return undefined;
+  try {
+    const routes = fs.readFileSync("/proc/net/route", "utf8").split("\n").map((line) => line.trim().split(/\s+/));
+    const defaults = routes.filter(([, destination, gateway, flags]) =>
+      destination === "00000000" && /^[0-9a-f]{8}$/i.test(gateway) && (parseInt(flags, 16) & 3) === 3);
+    if (defaults.length === 1) return defaults[0][2].match(/../g)!.reverse().map((octet) => parseInt(octet, 16)).join(".");
+  } catch {
+    // A missing or unreadable route must not enable gateway access.
+  }
+  return undefined;
+})();
 const REQ_FILE = path.resolve(process.env.REQ_FILE ?? "reqs.txt");
 const ARTIFACTS_DIR = path.resolve(process.env.ARTIFACTS_DIR ?? "artifacts");
 const LOG_FILE = path.join(ARTIFACTS_DIR, "monitor.log");
 const PROGRESS_FILE = path.join(ARTIFACTS_DIR, "monitor-progress.jsonl");
+const notifyAccessRequired = createAccessWarning(path.join(ARTIFACTS_DIR, "teams-access-warning"), () =>
+  postToTeams("Mi Asistencia 360: renová la sesión\nEl monitor no puede consultar las REQ. Abrí el tablero y usá «Iniciar sesión» para recuperar el acceso.", false, null));
 const RESULTS_FILE = path.join(ARTIFACTS_DIR, "monitor-results.json");
 const WEB_DIR = path.resolve("web");
 const FRONTEND_BUNDLE_DIR = path.resolve("dist");
@@ -33,8 +48,6 @@ const APP_URL = process.env.APP_URL ??
   "https://miasistencia360-dwp.claro.com.co/dwp/app/#/catalog";
 const PORTAL_ORIGIN = new URL(APP_URL).origin;
 const REQ_PATTERN = /^REQ\d+$/i;
-const MISSING_TAGS = ["documentation_md", "logging_standard", "consumption_example"] as const;
-type MissingTag = typeof MISSING_TAGS[number];
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_QUERY_REQS = 10;
 const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
@@ -58,10 +71,10 @@ type MonitorStatus = {
 
 type MonitorSettings = {
   teamsWebhookUrl?: string;
+  teamsWebhookUrls?: string[];
   allowOutsideHoursRuns?: boolean;
   unlockedFinalizedReqs?: Record<string, string>;
   manuallyLockedReqs?: string[];
-  missingTags?: Record<string, MissingTag[]>;
   intervalMinutes?: number;
 };
 
@@ -293,24 +306,12 @@ function removeManualStateForRemovedReqs(reqs: string[]): void {
   const settings = readSettings();
   const saved = settings.unlockedFinalizedReqs;
   const kept = saved && Object.fromEntries(Object.entries(saved).filter(([req]) => reqs.includes(req)));
-  const savedTags = settings.missingTags;
-  const keptTags = savedTags && Object.fromEntries(Object.entries(savedTags).filter(([req]) => reqs.includes(req)));
   const savedLocks = settings.manuallyLockedReqs;
   const keptLocks = savedLocks?.filter((req) => reqs.includes(req));
   if ((kept && Object.keys(kept).length !== Object.keys(saved).length) ||
-      (keptTags && Object.keys(keptTags).length !== Object.keys(savedTags).length) ||
       (keptLocks && keptLocks.length !== savedLocks?.length)) {
-    writeSettings({ ...settings, unlockedFinalizedReqs: kept, missingTags: keptTags, manuallyLockedReqs: keptLocks });
+    writeSettings({ ...settings, unlockedFinalizedReqs: kept, manuallyLockedReqs: keptLocks });
   }
-}
-
-function validateMissingTagList(value: unknown): MissingTag[] {
-  if (!Array.isArray(value) || value.length > MISSING_TAGS.length ||
-    value.some((tag) => typeof tag !== "string" || !MISSING_TAGS.includes(tag as MissingTag)) ||
-    new Set(value).size !== value.length) {
-    throw new Error("tags de faltantes inválidos");
-  }
-  return value as MissingTag[];
 }
 
 function readSettings(): MonitorSettings {
@@ -333,12 +334,6 @@ function readSettings(): MonitorSettings {
       new Set(settings.manuallyLockedReqs).size !== settings.manuallyLockedReqs.length)) {
     throw new Error("manuallyLockedReqs inválido en configuración");
   }
-  if (settings.missingTags !== undefined &&
-    (!settings.missingTags || typeof settings.missingTags !== "object" || Array.isArray(settings.missingTags) ||
-      Object.entries(settings.missingTags).some(([req, tags]) =>
-        !REQ_PATTERN.test(req) || req !== req.toUpperCase() || validateMissingTagList(tags).length === 0))) {
-    throw new Error("missingTags inválido en configuración");
-  }
   return settings;
 }
 
@@ -360,19 +355,33 @@ function validateTeamsWebhook(value: unknown): string {
     throw new Error("TEAMS_WEBHOOK_URL inválida");
   }
   if (url.protocol !== "https:") {
-    throw new Error("TEAMS_WEBHOOK_URL debe usar HTTPS");
+    throw new Error("URL de Teams inválida: debe usar HTTPS");
+  }
+  return url.href;
+}
+
+function validateNewTeamsWebhook(value: unknown): string {
+  const url = new URL(validateTeamsWebhook(value));
+  const teamsHost = /^(?:[a-z0-9-]+\.)+(?:webhook\.office\.com|logic\.azure\.com|environment\.api\.powerplatform\.com)$/i;
+  if (!teamsHost.test(url.hostname) || url.username || url.password || url.hash || url.port) {
+    throw new Error("URL de Teams inválida: usá un webhook de Microsoft Teams o Workflows");
   }
   return url.href;
 }
 
 function loadRuntimeSettings(): void {
   const settings = readSettings();
+  delete process.env.REQ_MONITOR_TEAMS_DESTINATIONS;
   if (settings.allowOutsideHoursRuns !== undefined && typeof settings.allowOutsideHoursRuns !== "boolean") {
     throw new Error("allowOutsideHoursRuns debe ser booleano");
   }
   allowOutsideHoursRuns = settings.allowOutsideHoursRuns === true;
   intervalMinutes = settings.intervalMinutes ?? validateIntervalMinutes(INTERVAL_MINUTES);
-  if (settings.teamsWebhookUrl !== undefined) {
+  if (settings.teamsWebhookUrls !== undefined) {
+    if (!Array.isArray(settings.teamsWebhookUrls) || settings.teamsWebhookUrls.length < 1 ||
+        settings.teamsWebhookUrls.length > 10) throw new Error("Lista de destinos de Teams inválida");
+    process.env.REQ_MONITOR_TEAMS_DESTINATIONS = JSON.stringify(settings.teamsWebhookUrls.map(validateTeamsWebhook));
+  } else if (settings.teamsWebhookUrl !== undefined) {
     process.env.TEAMS_WEBHOOK_URL = validateTeamsWebhook(settings.teamsWebhookUrl);
   }
 }
@@ -387,10 +396,20 @@ function writeSettings(settings: MonitorSettings): void {
   fs.renameSync(temporary, SETTINGS_FILE);
 }
 
-function saveTeamsWebhook(value: unknown): void {
-  const teamsWebhookUrl = validateTeamsWebhook(value);
-  writeSettings({ ...readSettings(), teamsWebhookUrl });
-  process.env.TEAMS_WEBHOOK_URL = teamsWebhookUrl;
+function saveTeamsWebhook(value: unknown, slot: unknown = 0): void {
+  const url = validateNewTeamsWebhook(value);
+  const urls = teamsDestinations();
+  const index = slot === "append" ? urls.length : slot;
+  if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index > urls.length || index >= 10) {
+    throw new Error("Posición de destino inválida");
+  }
+  if (urls.some((existing, i) => i !== index && validateTeamsWebhook(existing) === url)) {
+    throw new Error("URL de Teams inválida: ese destino ya está configurado");
+  }
+  urls[index] = url;
+  const { teamsWebhookUrl: _legacy, ...settings } = readSettings();
+  writeSettings({ ...settings, teamsWebhookUrls: urls });
+  process.env.REQ_MONITOR_TEAMS_DESTINATIONS = JSON.stringify(urls);
 }
 
 function saveOutsideHoursRuns(value: unknown): boolean {
@@ -408,13 +427,15 @@ function saveIntervalMinutes(value: unknown): number {
   return minutes;
 }
 
-function webhookStatus(): { configured: boolean; source: "runtime" | "environment" | "none" } {
-  const runtimeWebhook = readSettings().teamsWebhookUrl;
+function webhookStatus(): { configured: boolean; count: number; source: "runtime" | "environment" | "none" } {
+  const settings = readSettings();
+  const count = teamsDestinations().length;
   return {
-    configured: Boolean(process.env.TEAMS_WEBHOOK_URL),
-    source: runtimeWebhook
+    configured: count > 0,
+    count,
+    source: settings.teamsWebhookUrls || settings.teamsWebhookUrl
       ? "runtime"
-      : process.env.TEAMS_WEBHOOK_URL
+      : count
         ? "environment"
         : "none",
   };
@@ -566,6 +587,11 @@ async function readBody(request: IncomingMessage): Promise<unknown> {
 
 function runMonitor(source = "manual", selectedReqs: string[] | null = null): boolean {
   if (child || activeTask) return false;
+  let sessionVersion: string | undefined;
+  if (teamsDestinations().length) {
+    try { sessionVersion = savedSessionVersion(AUTH_FILE); }
+    catch { console.error("No se pudo identificar la sesión para el aviso a Teams."); }
+  }
   fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true });
   fs.writeFileSync(PROGRESS_FILE, "", { mode: 0o600 });
   fs.chmodSync(PROGRESS_FILE, 0o600);
@@ -591,6 +617,11 @@ function runMonitor(source = "manual", selectedReqs: string[] | null = null): bo
   child.stderr?.on("data", monitorAuthErrorDetector(() => { monitorStatus.authRequired = true; }));
   child.on("error", (error) => log.write(`Error iniciando monitor: ${error.message}\n`));
   child.on("close", (code) => {
+    if (monitorStatus.authRequired && sessionVersion !== undefined) {
+      void notifyAccessRequired(sessionVersion).catch(() => {
+        console.error("No se pudo completar el aviso de sesión a Teams.");
+      });
+    }
     monitorStatus.running = false;
     monitorStatus.finishedAt = new Date().toISOString();
     monitorStatus.exitCode = code;
@@ -735,8 +766,6 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
       reqs,
       results: readResults(),
       lockedReqs: currentLockedReqs(reqs),
-      missingTags: Object.fromEntries(Object.entries(readSettings().missingTags ?? {})
-        .filter(([req]) => reqs.includes(req))),
       monitor: { ...monitorStatus, activeTask },
       progress: monitorStatus.startedAt
         ? { startedAt: monitorStatus.startedAt, items: readMonitorProgress(PROGRESS_FILE) }
@@ -751,9 +780,23 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
     });
     return;
   }
-  if (request.method === "PUT" && url.pathname === "/api/settings/teams-webhook") {
-    const body = await readBody(request) as { url?: unknown };
-    saveTeamsWebhook(body.url);
+  const revealTeamsWebhooks = request.method === "POST" && url.pathname === "/api/settings/teams-webhook/reveal";
+  if (revealTeamsWebhooks || (request.method === "PUT" && url.pathname === "/api/settings/teams-webhook")) {
+    const host = request.headers.host ?? "";
+    const origin = request.headers.origin;
+    const peer = request.socket.remoteAddress?.replace(/^::ffff:/, "");
+    const trustedPeer = peer && (peer === "127.0.0.1" || peer === "::1" || peer === teamsDockerGateway);
+    if (!trustedPeer || !/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(host) ||
+        (origin !== `http://${host}` && origin !== `https://${host}`)) {
+      json(response, 403, { error: "La configuración de Teams solo está disponible desde el tablero local" });
+      return;
+    }
+    if (revealTeamsWebhooks) {
+      json(response, 200, { urls: teamsDestinations() });
+      return;
+    }
+    const body = await readBody(request) as { url?: unknown; slot?: unknown } | null;
+    saveTeamsWebhook(body?.url, body?.slot);
     json(response, 200, { teamsWebhook: webhookStatus() });
     return;
   }
@@ -791,32 +834,6 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
     const reqs = [...new Set([...readReqs(), ...additions])];
     writeReqs(reqs);
     json(response, 201, { reqs });
-    return;
-  }
-  const missingTagsRoute = url.pathname.match(/^\/api\/reqs\/([^/]+)\/missing-tags$/);
-  if (request.method === "PUT" && missingTagsRoute) {
-    const req = decodeURIComponent(missingTagsRoute[1]).toUpperCase();
-    if (!REQ_PATTERN.test(req) || !readReqs().includes(req)) {
-      json(response, 404, { error: "REQ no monitoreada" });
-      return;
-    }
-    const body = await readBody(request) as { tags?: unknown } | null;
-    if (!body || typeof body !== "object" || Array.isArray(body)) {
-      json(response, 400, { error: "tags de faltantes inválidos" });
-      return;
-    }
-    let tags: MissingTag[];
-    try { tags = validateMissingTagList(body.tags); }
-    catch {
-      json(response, 400, { error: "tags de faltantes inválidos" });
-      return;
-    }
-    const settings = readSettings();
-    const missingTags = { ...settings.missingTags };
-    if (tags.length) missingTags[req] = tags;
-    else delete missingTags[req];
-    writeSettings({ ...settings, missingTags });
-    json(response, 200, { req, tags });
     return;
   }
   const lockRoute = url.pathname.match(/^\/api\/reqs\/([^/]+)\/lock$/);

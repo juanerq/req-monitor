@@ -7,7 +7,8 @@ import { test } from "node:test";
 function frontendSource(): string {
   const helper = fs.readFileSync("operations-reviewer.ts", "utf8").replace(/^export /gm, "");
   const frontend = fs.readFileSync("web/app.ts", "utf8")
-    .replace(/^import \{ operationsReviewerName \} from "\.\.\/operations-reviewer\.js";\s*/m, "");
+    .replace(/^import \{ operationsReviewerName \} from "\.\.\/operations-reviewer\.js";\s*/m, "")
+    .replace(/^import \w+ from "\.\.\/userscripts\/[\w.-]+\.user\.js\?raw";\s*/gm, "");
   return stripTypeScriptTypes(`${helper}\n${frontend}`);
 }
 
@@ -55,7 +56,7 @@ test("add-monitor form submits pasted REQs together and preserves the single-REQ
   const source = frontendSource();
   const loading = source.slice(source.indexOf("function setLoading("), source.indexOf("function statusClass("));
   const helpers = source.slice(source.indexOf("function normalizeReq("), source.indexOf("function fileType("));
-  const handler = source.slice(source.indexOf('elements.addForm.addEventListener("submit"'), source.indexOf('elements.queryForm.addEventListener("submit"'));
+  const handler = source.slice(source.indexOf('elements.addForm.addEventListener("submit"'), source.indexOf("const teamsForm ="));
   const input = { value: "REQ101, req102\nREQ101; REQ103" };
   const calls: { method: string; body: string }[] = [];
   const urls: string[] = [];
@@ -279,7 +280,22 @@ test("monitor header keeps its last review globally visible outside schedule", (
   assert.match(fields.get("#monitor-time")?.textContent ?? "", /Última revisión del monitor: 2026-11-13 16:00/);
 });
 
-test("table leads with the Operations reply and marks only confirmed timed deadlines near", () => {
+test("table marks a confirmed date-only deadline today without showing an invented hour", () => {
+  const ui = dashboardHarness();
+  const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Bogota" }).format(new Date());
+  const result = { status: "Pendiente", conversationStatus: "Pendiente de respuesta",
+    statedDeadlineDate: today, deadlineOrderKnown: true, activeDeadline: null };
+  ui.render(result);
+  assert.match(ui.list.innerHTML, /class="deadline-note today" title="Vence hoy">[\s\S]*?Vence hoy<\/span>/);
+  assert.doesNotMatch(ui.list.innerHTML, /Vence en menos de 24 horas|Plazo vencido/);
+  for (const candidate of [{ ...result, deadlineOrderKnown: false }, { ...result, statedDeadlineDate: "2099-01-01" },
+    { ...result, conversationStatus: "Respondida" }]) {
+    ui.render(candidate);
+    assert.doesNotMatch(ui.list.innerHTML, /Vence hoy/);
+  }
+});
+
+test("table leads with the Operations reply and marks confirmed timed deadlines near", () => {
   const list = { innerHTML: "" };
   const document = { querySelector: (selector: string) => selector === "#req-grid" ? list : {} };
   const context = vm.createContext({ document, URL, console, agGrid: mockGrid(list).agGrid });
@@ -685,7 +701,7 @@ function dashboardHarness() {
   const document = { querySelector: (selector: string) => selector === "#req-grid" ? list : selector === "#empty-state" ? empty : selector === "#query-result" ? query : selector === "#req-details-dialog" ? dialog : selector === "#req-details-content" ? panel : {} };
   const context = vm.createContext({ document, URL, console, agGrid: mockGrid(list).agGrid });
   const script = frontendSource().split('elements.credentialsButton.addEventListener')[0];
-  vm.runInContext(`${script}\nthis.renderRowsForTest = renderRows; this.toggleDetailsForTest = toggleDetails; this.renderQueryResultForTest = renderQueryResult; this.setMissingTagsForTest = (tags) => { state.missingTags = tags; };`, context);
+  vm.runInContext(`${script}\nthis.renderRowsForTest = renderRows; this.toggleDetailsForTest = toggleDetails; this.renderQueryResultForTest = renderQueryResult;`, context);
   const render = (result: object) => {
     dialog.close();
     panel.innerHTML = "";
@@ -695,8 +711,7 @@ function dashboardHarness() {
   const toggle = () => (context as { toggleDetailsForTest: (button: object) => void }).toggleDetailsForTest(button);
   const renderQuery = (result: object) => (context as { renderQueryResultForTest: (result: object) => void })
     .renderQueryResultForTest({ req: "REQ123", ...result });
-  const setMissingTags = (tags: object) => (context as { setMissingTagsForTest: (tags: object) => void }).setMissingTagsForTest(tags);
-  return { html, list, panel, cell: panel, dialog, button, render, toggle, query, renderQuery, setMissingTags };
+  return { html, list, panel, cell: panel, dialog, button, render, toggle, query, renderQuery };
 }
 
 test("portal status is literal, independent of conversation status and unavailable when absent", () => {
@@ -748,6 +763,17 @@ test("estimated business deadline is visibly distinct from a stated deadline and
   assert.doesNotMatch(ui.list.innerHTML, /Vence en menos de 24 horas|Plazo vencido/);
   ui.toggle();
   assert.match(ui.cell.innerHTML, /20\/11\/2026 \(estimado: 3 días hábiles\)/);
+});
+
+test("the conversation column distinguishes answered from finalized by text and color", () => {
+  const ui = dashboardHarness();
+  ui.render({ conversationStatus: "Respondida" });
+  assert.match(ui.list.innerHTML, /class="conversation-status answered"[^>]*>Respondida<\/span>/);
+  ui.render({ conversationStatus: "Finalizada" });
+  assert.match(ui.list.innerHTML, /class="conversation-status finished"[^>]*>Finalizada<\/span>/);
+  const css = fs.readFileSync("web/styles.css", "utf8");
+  assert.ok(/\.conversation-status\.answered\s*\{\s*color:\s*var\(--info\)/.test(css), "Answered uses the info color");
+  assert.ok(/\.conversation-status\.finished\s*\{\s*color:\s*var\(--success\)/.test(css), "Finalized keeps the success color");
 });
 
 test("portal status badges retain literal text with distinct, safe color classes", () => {
@@ -850,20 +876,12 @@ test("every REQ row offers the lock action regardless of portal status", () => {
   }
 });
 
-test("only manually assigned missing tags appear in the row and details editor", () => {
+test("retired missing tags never appear in the row or details, even with legacy dashboard data", () => {
   const ui = dashboardHarness();
-  ui.render({ description: "Documentación MD y ejemplo de consumo" });
-  assert.doesNotMatch(ui.list.innerHTML, /Falta MD de documentación/);
-  ui.setMissingTags({ REQ123: ["documentation_md", "consumption_example"] });
-  ui.render({ description: "Documentación MD y ejemplo de consumo" });
-  assert.match(ui.list.innerHTML, /Falta MD de documentación/);
-  assert.match(ui.list.innerHTML, /Falta ejemplo de consumo/);
-  assert.doesNotMatch(ui.list.innerHTML, /Falta estándar de logs/);
+  ui.render({ missingTags: ["documentation_md", "consumption_example"], description: "Documentación MD y ejemplo de consumo" });
+  assert.doesNotMatch(ui.list.innerHTML, /Falta MD de documentación|Falta ejemplo de consumo|req-missing-tags/);
   ui.toggle();
-  assert.match(ui.panel.innerHTML, /name="missingTag" value="documentation_md" checked/);
-  assert.match(ui.panel.innerHTML, /name="missingTag" value="consumption_example" checked/);
-  assert.match(ui.panel.innerHTML, /name="missingTag" value="logging_standard"/);
-  assert.doesNotMatch(ui.panel.innerHTML, /name="missingTag" value="logging_standard" checked/);
+  assert.doesNotMatch(ui.panel.innerHTML, /Faltantes|missing-tags-form|missingTag/);
 });
 
 test("stored conversation history appears in the details dialog without exposing markup", () => {
@@ -920,6 +938,32 @@ test("Operations reviewer signature replaces the profile owner only in rendered 
   ui.render({ comments: [{ ...operations, text: "No signature" }] });
   ui.toggle();
   assert.match(ui.cell.innerHTML, /<strong>Profile Owner<\/strong>/);
+});
+
+test("details show a query error only when the saved result has one", () => {
+  const ui = dashboardHarness();
+  ui.render({ status: "Pendiente", checkedAt: "2026-11-19T13:30:00Z" });
+  ui.toggle();
+  assert.doesNotMatch(ui.cell.innerHTML, /<dt>Error de consulta<\/dt>/);
+  ui.render({ error: "Request failed <retry>", checkedAt: "2026-11-19T13:30:00Z" });
+  ui.toggle();
+  assert.match(ui.cell.innerHTML, /<dt>Error de consulta<\/dt><dd>Request failed &lt;retry&gt;<\/dd>/);
+});
+
+test("details prioritize the signed Operations reviewer and fall back to the comment author", () => {
+  const ui = dashboardHarness();
+  const operations = { author: "Profile Owner", date: null, isResponse: true,
+    text: "Please review.\n--Revisa: Cesar Carreño", attachments: [] };
+  ui.render({ latestOperationsComment: operations, comments: [operations] });
+  ui.toggle();
+  assert.match(ui.cell.innerHTML, /<dt>Revisor de Operaciones<\/dt><dd>Cesar Carreño<\/dd>/);
+  assert.equal(operations.author, "Profile Owner");
+  ui.render({ latestOperationsComment: { ...operations, text: "No signature" } });
+  ui.toggle();
+  assert.match(ui.cell.innerHTML, /<dt>Revisor de Operaciones<\/dt><dd>Profile Owner<\/dd>/);
+  ui.render({ latestOperationsComment: null });
+  ui.toggle();
+  assert.doesNotMatch(ui.cell.innerHTML, /<dt>Revisor de Operaciones<\/dt>/);
 });
 
 test("missing values stay unavailable and stored text and links cannot inject markup", () => {
