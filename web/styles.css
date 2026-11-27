@@ -505,9 +505,9 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px
 #req-grid .ag-cell .req-review-date { font-size: var(--type-body); font-weight: var(--weight-semibold); }
 .deadline-note { color: var(--muted); font-size: var(--type-status); font-weight: var(--weight-semibold); }
 .activity-author, .person-field dd { color: var(--text); font-size: var(--type-person); font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
-.deadline-note.near { color: var(--warning); }
-#req-grid .deadline-note.near { display: inline-flex; align-items: center; gap: 4px; padding: 2px 5px; border-radius: 5px; background: color-mix(in srgb, var(--warning) 12%, var(--surface)); font-weight: var(--weight-semibold); }
-#req-grid .deadline-note.near svg { width: 13px; height: 13px; flex: 0 0 13px; }
+.deadline-note:is(.near, .today) { color: var(--warning); }
+#req-grid .deadline-note:is(.near, .today) { display: inline-flex; align-items: center; gap: 4px; padding: 2px 5px; border-radius: 5px; background: color-mix(in srgb, var(--warning) 12%, var(--surface)); font-weight: var(--weight-semibold); }
+#req-grid .deadline-note:is(.near, .today) svg { width: 13px; height: 13px; flex: 0 0 13px; }
 .deadline-note.overdue { color: var(--danger); }
 .row-actions { flex-wrap: nowrap; margin: 0; gap: 3px; }
 .row-actions .icon-action { flex-basis: 36px; width: 36px; height: 36px; min-height: 36px; color: var(--muted); background: transparent; border: 0; }

@@ -177,7 +177,52 @@ test("warns once in the final 24 hours and suppresses the generic reminder that 
   assert.match(messages.at(-1) ?? "", /^Plazo próximo: REQ123/);
 });
 
-test("proximity never sends for date-only, inactive, past, disabled, failed, or dry-run delivery", async () => {
+test("a confirmed date-only deadline alerts Teams once on the Colombia calendar date", async () => {
+  const comment = { ...result.latestOperationsComment, date: "20/11/2026, 2:33 p. m.",
+    text: "🔴Esperamos tu información antes del día 🕦 24/11/2026_ 72 horas 🕦" };
+  const candidate = { ...result, latestOperationsComment: comment, activeDeadline: null,
+    comments: [{ ...comment, isResponse: true }] };
+  const prior = { conversationStatus: candidate.conversationStatus, lastChecked: candidate.checkedAt,
+    lastNotified: candidate.checkedAt, latestOperationsCommentKey: `${comment.author}|${comment.date}|${comment.text}` };
+  const messages: string[] = [];
+  const send = async (message: string) => { messages.push(message); };
+  for (const time of ["2026-11-24T04:59:59Z", "2026-11-25T05:00:00Z"]) {
+    await processReqResult(candidate, prior, new Date(time), false, send);
+  }
+  const time = new Date("2026-11-24T05:00:00Z");
+  await processReqResult({ ...candidate, comments: [...candidate.comments,
+    { ...comment, date: null, isResponse: false }] }, prior, time, false, send);
+  await processReqResult({ ...candidate, conversationStatus: "Respondida" },
+    { ...prior, conversationStatus: "Respondida" }, time, false, send);
+  assert.deepEqual(messages, []);
+
+  const next = await processReqResult(candidate, prior, time, false, send);
+  assert.equal(next.lastNotified, time.toISOString());
+  assert.ok(next.lastProximity?.sourceKey);
+  assert.equal(next.lastReminder, undefined);
+  await processReqResult(candidate, next, new Date("2026-11-25T04:59:59Z"), false, send);
+  assert.equal(messages.length, 1);
+  assert.match(messages[0], /^Plazo próximo: REQ123/);
+  assert.match(messages[0], /Plazo indicado: 24\/11\/2026\nVence hoy\n/);
+  assert.doesNotMatch(messages[0], /menos de 24 horas/);
+  const card = buildTeamsPayload(messages[0], null, []) as { attachments: { content: { body: {
+    style?: string; facts?: { title: string; value: string }[];
+  }[] } }[] };
+  assert.equal(card.attachments[0].content.body[0].style, "attention");
+  assert.ok(card.attachments[0].content.body.some((block) => block.facts?.some(
+    (fact) => fact.title === "Plazo indicado" && fact.value === "24/11/2026")));
+
+  messages.length = 0;
+  const late = new Date("2026-11-25T04:59:59Z");
+  const first = await processReqResult(candidate, undefined, late, false, send);
+  assert.equal(first.lastProximity?.sourceKey, next.lastProximity?.sourceKey);
+  await processReqResult(candidate, first, late, false, send);
+  assert.equal(messages.length, 1, "the pending and proximity notices share one card");
+  assert.match(messages[0], /^REQ pendiente de respuesta: REQ123/);
+  assert.match(messages[0], /\nVence hoy\n/);
+});
+
+test("proximity never sends for missing, inactive or past deadlines and only records successful real delivery", async () => {
   const now = new Date("2026-10-09T13:00:00Z");
   const prior = { conversationStatus: "Pendiente de respuesta" as const, lastChecked: result.checkedAt,
     lastNotified: "2026-10-08T13:00:00.000Z",

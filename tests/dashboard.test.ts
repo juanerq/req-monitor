@@ -280,7 +280,22 @@ test("monitor header keeps its last review globally visible outside schedule", (
   assert.match(fields.get("#monitor-time")?.textContent ?? "", /Última revisión del monitor: 2026-11-13 16:00/);
 });
 
-test("table leads with the Operations reply and marks only confirmed timed deadlines near", () => {
+test("table marks a confirmed date-only deadline today without showing an invented hour", () => {
+  const ui = dashboardHarness();
+  const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Bogota" }).format(new Date());
+  const result = { status: "Pendiente", conversationStatus: "Pendiente de respuesta",
+    statedDeadlineDate: today, deadlineOrderKnown: true, activeDeadline: null };
+  ui.render(result);
+  assert.match(ui.list.innerHTML, /class="deadline-note today" title="Vence hoy">[\s\S]*?Vence hoy<\/span>/);
+  assert.doesNotMatch(ui.list.innerHTML, /Vence en menos de 24 horas|Plazo vencido/);
+  for (const candidate of [{ ...result, deadlineOrderKnown: false }, { ...result, statedDeadlineDate: "2099-01-01" },
+    { ...result, conversationStatus: "Respondida" }]) {
+    ui.render(candidate);
+    assert.doesNotMatch(ui.list.innerHTML, /Vence hoy/);
+  }
+});
+
+test("table leads with the Operations reply and marks confirmed timed deadlines near", () => {
   const list = { innerHTML: "" };
   const document = { querySelector: (selector: string) => selector === "#req-grid" ? list : {} };
   const context = vm.createContext({ document, URL, console, agGrid: mockGrid(list).agGrid });

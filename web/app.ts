@@ -215,6 +215,7 @@ function deadlineSignal(result, now = Date.now()) {
   }
   if (result?.conversationStatus !== "Pendiente de respuesta") return null;
   const dueAt = result.activeDeadline?.dueAt;
+  if (!dueAt && result.deadlineOrderKnown === true && dateOnly === colombiaDate(now)) return "today";
   if (!dueAt || !Number.isFinite(Date.parse(dueAt))) return null;
   const remaining = Date.parse(dueAt) - now;
   if (remaining <= 0) return "overdue";
@@ -521,7 +522,7 @@ const latestReqFilter = document.querySelector("#filter-latest-req") as HTMLInpu
 
 function matchesTriage(data, group, now = Date.now()) {
   if (group === "pending") return data.conversationStatus === "Pendiente de respuesta";
-  if (group === "due") return data.deadlineSignal === "near" || data.deadlineSignal === "overdue";
+  if (group === "due") return dueSoon(data.deadlineSignal) || data.deadlineSignal === "overdue";
   if (group === "recent") {
     const time = data.activity.time;
     return time > 0 && time <= now && now - time <= 7 * 24 * 60 * 60 * 1000;
@@ -791,7 +792,7 @@ const gridOptions = {
   onSelectionChanged: () => updateRunSelection(),
   rowClassRules: {
     "req-active": ({ data }) => data?.active === true,
-    "req-due-soon": ({ data }) => data?.deadlineSignal === "near",
+    "req-due-soon": ({ data }) => dueSoon(data?.deadlineSignal),
     "req-overdue": ({ data }) => data?.deadlineSignal === "overdue",
   },
   getRowId: ({ data }) => data.req,
@@ -819,8 +820,13 @@ function portalCell(data) {
   return `<div class="status-stack"><span class="badge portal-status ${portalStatusTone(data.result)}" title="${escapeHtml(data.status)}">${escapeHtml(data.status)}</span>${closureBadge(data.result)}</div>`;
 }
 
+function dueSoon(signal) {
+  return signal === "near" || signal === "today";
+}
+
 function deadlineAlert(data) {
   return data.deadlineSignal === "near" ? "Vence en menos de 24 horas" :
+    data.deadlineSignal === "today" ? "Vence hoy" :
     data.deadlineSignal === "overdue" ? "Plazo vencido" :
     data.deadlineSignal === "date-past-unconfirmed" ? "Fecha indicada ya pasó · vigencia sin confirmar" : "";
 }
@@ -828,7 +834,7 @@ function deadlineAlert(data) {
 function deadlineCell(data) {
   const alert = deadlineAlert(data);
   return `<div class="cell-stack"><span class="req-review-date" title="${escapeHtml(data.deadline)}">${escapeHtml(data.deadline)}</span>
-    ${alert ? `<span class="deadline-note ${escapeHtml(data.deadlineSignal)}" title="${escapeHtml(alert)}">${data.deadlineSignal === "near" ? actionIcon("clock") : ""}${escapeHtml(alert)}</span>` : ""}</div>`;
+    ${alert ? `<span class="deadline-note ${escapeHtml(data.deadlineSignal)}" title="${escapeHtml(alert)}">${dueSoon(data.deadlineSignal) ? actionIcon("clock") : ""}${escapeHtml(alert)}</span>` : ""}</div>`;
 }
 
 function activityCell(data) {

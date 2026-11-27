@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import type { ActiveDeadline } from "./deadline.js";
+import { deriveCommentCycle, parseDateOnlyDeadline, type ActiveDeadline } from "./deadline.js";
 import type { ReqDetails } from "./req-details.js";
 import { closureOutcome, closureOutcomeLabel } from "./closure-outcome.js";
 import { operationsReviewerName } from "./operations-reviewer.js";
@@ -214,7 +214,7 @@ function trimToTeamsLimit(message: string): string {
 }
 
 function buildNotification(result: ReqResult, newOperationsComment = false, deadlineAt?: string,
-  deadlineNotice?: "proximity" | "reminder"): string {
+  deadlineNotice?: "proximity" | "reminder", dueToday?: string): string {
   const comment = result.latestOperationsComment;
   const finalized = result.conversationStatus === "Finalizada";
   const outcome = finalized ? closureOutcome(result.status, comment?.text) ?? "unknown" : null;
@@ -258,6 +258,8 @@ function buildNotification(result: ReqResult, newOperationsComment = false, dead
          timeZone: "America/Bogota", dateStyle: "short", timeStyle: "short",
        }).format(new Date(deadlineAt))}` : null,
       deadlineAt && deadlineNotice !== "reminder" ? "El plazo vence en menos de 24 horas." : null,
+      dueToday ? `Plazo indicado: ${dueToday.split("-").reverse().join("/")}` : null,
+      dueToday ? "Vence hoy" : null,
       comment?.text ? `\nComentario:\n${comment.text}` : null,
       attachments ? `\nAdjuntos:\n${attachments}` : null,
       `\nAbrir REQ: ${result.detailUrl ?? PORTAL_URL}`,
@@ -356,6 +358,18 @@ function colombianCalendarDay(now: Date): string | null {
 
 type ReqState = StoredState[string];
 
+function dateOnlyDeadlineToday(result: ReqResult, localDay: string | null) {
+  if (!localDay || result.activeDeadline || result.conversationStatus !== PENDING_STATUS ||
+    !result.latestOperationsComment || !result.comments?.length) return null;
+  const cycle = deriveCommentCycle(result.comments, false);
+  const latest = cycle.latestOperationsComment;
+  if (!cycle.orderKnown || !latest || cycle.requesterRepliesAfterOperations.length ||
+    operationsCommentKey(latest) !== operationsCommentKey(result.latestOperationsComment) ||
+    parseDateOnlyDeadline(latest.text) !== localDay) return null;
+  return { date: localDay, sourceKey: JSON.stringify(["date-only", localDay,
+    operationsCommentKey(latest), operationsCommentOccurrence(result)]) };
+}
+
 /** Send one alert at most per run; only accepted deliveries advance deduplication state. */
 export async function processReqResult(
   result: ReqResult,
@@ -381,6 +395,9 @@ export async function processReqResult(
     !pendingAlert && !finalizedAlert);
   const day = reminderDay(now);
   const localDay = colombianCalendarDay(now);
+  const dateOnly = dateOnlyDeadlineToday(result, localDay);
+  const coversDateOnly = dateOnly && previous?.lastProximity?.sourceKey !== dateOnly.sourceKey ? dateOnly : null;
+  const dateProximity = coversDateOnly && !pendingAlert && !operationsAlert;
   const deadline = result.activeDeadline;
   const awaitingDeadline = result.conversationStatus === PENDING_STATUS && deadline && day;
   const remaining = deadline ? Date.parse(deadline.dueAt) - now.valueOf() : NaN;
@@ -414,10 +431,10 @@ export async function processReqResult(
     return next;
   }
 
-  if (pendingAlert || finalizedAlert || answeredAlert || operationsAlert || proximity || reminder) {
+  if (pendingAlert || finalizedAlert || answeredAlert || operationsAlert || proximity || dateProximity || reminder) {
     const message = buildNotification(result, operationsAlert,
       (proximity || reminder || coversProximity) && deadline ? deadline.dueAt : undefined,
-      proximity ? "proximity" : reminder ? "reminder" : undefined);
+      proximity || dateProximity ? "proximity" : reminder ? "reminder" : undefined, coversDateOnly?.date);
     await send(message, result.detailUrl ?? PORTAL_URL, result.pullRequestUrls);
     if (!dryRun) {
       next.lastNotified = now.toISOString();
@@ -426,8 +443,9 @@ export async function processReqResult(
         next.lastReminder = { sourceKey: deadline.sourceKey, day: localDay };
       }
       if (coversProximity && deadline) next.lastProximity = { sourceKey: deadline.sourceKey };
+      if (coversDateOnly) next.lastProximity = { sourceKey: coversDateOnly.sourceKey };
     }
-    console.log(`${result.req}: ${proximity ? "plazo próximo" : reminder ? "recordatorio" : "alerta"} ${dryRun ? "simulada" : "enviada"}`);
+    console.log(`${result.req}: ${proximity || dateProximity ? "plazo próximo" : reminder ? "recordatorio" : "alerta"} ${dryRun ? "simulada" : "enviada"}`);
   } else {
     console.log(`${result.req}: ${result.conversationStatus}, sin alerta nueva`);
   }
