@@ -185,7 +185,26 @@ Para una ejecución manual parcial, envía `{"reqs":["REQ123","REQ456"]}` a `POS
 
 Cuando una REQ previamente notificada como «Pendiente de respuesta» pasa a «Respondida», se envía una tarjeta nueva con la etiqueta «REQ respondida» en el color de acento de Teams, en lugar del verde de «Cierre aprobado». Las tarjetas muestran los datos principales como campos etiquetados y separan comentarios y adjuntos del botón para abrir la REQ. Los webhooks de Teams no modifican tarjetas enviadas anteriormente; las tarjetas históricas permanecen como registro del estado anterior.
 
-API no usa token y debe permanecer publicada exclusivamente en `127.0.0.1`.
+Por defecto, la API local no usa token y debe permanecer publicada exclusivamente en `127.0.0.1`.
+
+### Modo multiusuario
+
+Para usar cuentas individuales, ejecuta **una sola instancia** del monitor detrás de un proxy HTTPS de confianza, con el servidor de la app accesible solo desde ese proxy. Configura `MONITOR_USER_DATA_DIR` en un directorio privado y persistente, propiedad del usuario del servicio (permisos `0700`), y `MONITOR_PUBLIC_ORIGIN` con el origen HTTPS exacto del tablero, sin barra final. No uses el mismo directorio que los datos del modo local. La app no importa las REQ ni los webhooks anteriores.
+
+1. Crea cada cuenta en el servidor como el usuario del servicio. En Bash, lee la contraseña sin mostrarla ni pasarla como argumento:
+
+   ```bash
+   export MONITOR_USER_DATA_DIR=runtime/users
+   export MONITOR_PUBLIC_ORIGIN=https://monitor.example.com
+   read -rsp 'Contraseña de la aplicación: ' password; printf '\n'
+   printf '%s\n' "$password" | pnpm app-user add ana
+   unset password
+   ```
+
+2. Ejecuta `pnpm monitor-api` con esas mismas variables y abre la URL HTTPS. Usa la cuenta de la aplicación para entrar; luego cualquiera de las cuentas autorizadas puede usar **Acceso al portal** para renovar la sesión común con el único usuario de MiAsistencia360 acordado. Cerrar sesión en el tablero no cierra el portal.
+3. Agrega tus REQ y configura tus destinos de Teams en **Configuración**. Para compartir una REQ, abre su menú **Más acciones → Compartir REQ** e ingresa los usuarios autorizados. Los destinatarios ven el último resultado guardado y sus adjuntos, sin editarlo, monitorearlo ni recibir alertas. Quita sus nombres para revocar el acceso.
+
+Cada REQ tiene un solo propietario. Las cuentas deben ser de confianza: pueden dar de alta REQ no asignadas que la cuenta común del portal pueda consultar. Usa cuentas individuales en el equipo, no expongas el directorio de datos y no reutilices nombres de cuentas eliminadas. Las sesiones de la app caducan a las ocho horas o al reiniciar el servicio. El intervalo de monitoreo es global y se configura con `MONITOR_INTERVAL_MINUTES`; se conserva el horario laboral. Para comprobar la sintaxis del comando de alta, usa `pnpm app-user --help`.
 
 ## Interfaz web
 

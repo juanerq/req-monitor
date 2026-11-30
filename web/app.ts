@@ -54,6 +54,8 @@ type DashboardPayload = {
   schedule?: { allowed: boolean; reason?: string; intervalMinutes?: number } | null;
   settings?: { allowOutsideHoursRuns?: boolean; intervalMinutes?: number; teamsWebhook?: { count: number } };
   auth?: { localSessionAvailable?: boolean; username?: string | null };
+  sharedReqs?: Array<{ req: string; owner: string; result: StoredResult | null }>;
+  sharedWith?: Record<string, string[]>;
 };
 
 type DashboardState = {
@@ -74,6 +76,8 @@ const state: DashboardState = {
   queryPendingReq: null,
 };
 let dashboardRequestSequence = 0;
+let multiuser = false;
+let appUsername = "";
 let progressPollTimer: number | null = null;
 let toastTimeout: number | null = null;
 let gridApi: any = null;
@@ -363,6 +367,7 @@ async function api<T = unknown>(url: string, options: { method?: string; body?: 
   const headers = { ...(options.body ? { "Content-Type": "application/json" } : {}), ...options.headers };
   const response = await fetch(url, { ...options, headers });
   const body = await response.json().catch(() => ({}));
+  if (multiuser && appUsername && response.status === 401 && url !== "/api/session") window.location.reload();
   if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
   return body as T;
 }
@@ -670,6 +675,7 @@ function azurePrUrl(value: string): string | null {
 }
 
 function prOverrideKey(req: string) {
+  if (multiuser) return `req-monitor:pr-links:v2:${appUsername}:${req}`;
   return `req-monitor:pr-links:v1:${req}`;
 }
 
@@ -766,6 +772,7 @@ const gridOptions = {
             <button class="menu-item" data-query="${req}" type="button" aria-label="Consultar ${req}" aria-busy="${state.queryPendingReq === data.req}" ${state.queryPendingReq === data.req ? "disabled" : ""}>${actionIcon("query")} Consultar ahora</button>
             ${portal}
             ${azureLinks}
+            ${multiuser ? `<button class="menu-item" data-share-req="${req}" type="button">Compartir REQ</button>` : ""}
             <button class="menu-item" data-lock="${req}" data-locked="${data.locked}" type="button" aria-label="${data.locked ? "Desbloquear" : "Bloquear"} ${req}" ${data.lockActionDisabled ? "disabled" : ""}>${actionIcon(data.locked ? "lock" : "unlock")} ${data.locked ? "Desbloquear" : "Bloquear"}</button>
             <button class="menu-item menu-danger" data-delete="${req}" type="button" aria-label="Borrar ${req}">${actionIcon("delete")} Eliminar del monitoreo</button>
           </div>
@@ -1041,7 +1048,7 @@ function renderStoredConversation(result) {
   </section>`;
 }
 
-function renderStoredDetails(result) {
+function renderStoredDetails(result, readOnly = false) {
   const inferred = inferredProject(result, state.dashboard?.reqs ?? [], state.resultsByReq);
   const reviewer = operationsReviewerName(result?.latestOperationsComment);
   const statusFields = [
@@ -1074,7 +1081,7 @@ function renderStoredDetails(result) {
     ...(typeof result?.error === "string" && result.error.trim()
       ? [["Error de consulta", webError(result.error)]] : []),
   ];
-  const pullRequestField = dashboardPrLinks(result.req, result).size
+  const pullRequestField = !readOnly && dashboardPrLinks(result.req, result).size
     ? `<div class="req-pr-field"><dt>Pull request</dt><dd><button class="secondary" type="button" data-edit-pr>Editar enlace del PR</button></dd></div>`
     : "";
   const detailsSection = (heading, fields, extraFields = "") => `<details class="details-section details-disclosure">
@@ -1124,6 +1131,7 @@ function toggleDetails(button) {
   const result = state.resultsByReq.get(req);
   if (!result) return;
   elements.detailsDialog.dataset.req = req;
+  delete elements.detailsDialog.dataset.sharedOwner;
   elements.detailsContent.innerHTML = renderStoredDetails(result);
   elements.detailsDialog.showModal();
 }
@@ -1141,6 +1149,7 @@ function renderDashboard(data: DashboardPayload) {
   }
   if (data.settings?.teamsWebhook) renderTeamsDestinations(data.settings.teamsWebhook.count);
   renderRows(data.reqs, data.results, data.progress, data.monitor);
+  if (multiuser) renderSharedReqs(data);
   updateProgressPolling(Boolean(data.monitor?.running));
   const monitor = data.monitor;
   if (monitor?.startedAt && !monitor.running && monitor.exitCode !== null &&
@@ -1157,6 +1166,36 @@ function renderDashboard(data: DashboardPayload) {
     state.accessPromptedRun !== data.monitor.startedAt) {
     state.accessPromptedRun = data.monitor.startedAt;
     handleAccessError("La sesión expiró.");
+  }
+}
+
+function renderSharedReqs(data: DashboardPayload) {
+  const list = document.querySelector("#shared-request-list");
+  list.replaceChildren();
+  for (const shared of data.sharedReqs ?? []) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "secondary";
+    button.textContent = `${shared.req} — ${shared.owner}${shared.result?.title ? `: ${shared.result.title}` : ""}`;
+    if (!shared.result) button.disabled = true;
+    button.addEventListener("click", () => {
+      const current = state.dashboard?.sharedReqs?.find((entry) => entry.req === shared.req && entry.owner === shared.owner);
+      if (!current?.result) return;
+      elements.detailsDialog.dataset.req = current.req;
+      elements.detailsDialog.dataset.sharedOwner = current.owner;
+      elements.detailsContent.innerHTML = renderStoredDetails(current.result, true);
+      elements.detailsDialog.showModal();
+    });
+    item.append(button);
+    list.append(item);
+  }
+  document.querySelector("#shared-requests").hidden = !list.childElementCount;
+  const owner = elements.detailsDialog.dataset.sharedOwner;
+  if (owner && !data.sharedReqs?.some((entry) => entry.owner === owner && entry.req === elements.detailsDialog.dataset.req)) {
+    elements.detailsDialog.close();
+    elements.detailsContent.replaceChildren();
+    delete elements.detailsDialog.dataset.sharedOwner;
   }
 }
 
@@ -1367,6 +1406,7 @@ const messageInput = document.querySelector("#creation-message-input");
 const messageActions = document.querySelector("#creation-message-actions");
 const defaultMessage = messagePreview.textContent.trim();
 const messageStorageKey = "req-monitor:static-analysis-message:v1";
+const userMessageStorageKey = () => multiuser ? `${messageStorageKey}:${appUsername}` : messageStorageKey;
 const ssdGuide = document.querySelector("#ssd-guide");
 const ssdForm = document.querySelector("#ssd-form") as HTMLFormElement;
 const ssdPreview = document.querySelector("#ssd-description");
@@ -1469,7 +1509,7 @@ function closeMessageEditor() {
 
 elements.createReqButton.addEventListener("click", () => {
   try {
-    const saved = localStorage.getItem(messageStorageKey);
+    const saved = localStorage.getItem(userMessageStorageKey());
     messagePreview.textContent = saved?.trim() ? saved : defaultMessage;
   } catch { messagePreview.textContent = defaultMessage; }
   elements.createReqDialog.showModal();
@@ -1498,7 +1538,7 @@ document.querySelector("#create-req-save").addEventListener("click", () => {
     return;
   }
   try {
-    localStorage.setItem(messageStorageKey, message);
+    localStorage.setItem(userMessageStorageKey(), message);
     messagePreview.textContent = message;
     closeMessageEditor();
     copyStatus.dataset.state = "success";
@@ -1773,6 +1813,12 @@ elements.list.addEventListener("click", async (event) => {
     return;
   }
   const queryButton = event.target.closest("[data-query]");
+  const shareButton = event.target.closest("[data-share-req]");
+  if (shareButton) {
+    shareButton.closest("[popover]")?.hidePopover();
+    openSharing(shareButton.dataset.shareReq);
+    return;
+  }
   if (queryButton) {
     queryButton.closest("[popover]")?.hidePopover();
     const lookup = document.querySelector("#lookup-dialog");
@@ -1973,8 +2019,90 @@ elements.outsideHours.addEventListener("click", async () => {
   }
 });
 
+function openSharing(req: string) {
+  const dialog = document.querySelector("#req-sharing-dialog");
+  dialog.dataset.req = req;
+  document.querySelector("#req-sharing-title").textContent = `Compartir ${req}`;
+  document.querySelector("#req-sharing-recipients").value = state.dashboard?.sharedWith?.[req]?.join(", ") ?? "";
+  document.querySelector("#req-sharing-error").textContent = "";
+  dialog.showModal();
+}
+
+function setupSharing() {
+  const dialog = document.querySelector("#req-sharing-dialog");
+  const form = document.querySelector("#req-sharing-form");
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const submit = form.querySelector('button[type="submit"]');
+    const error = document.querySelector("#req-sharing-error");
+    const recipients = document.querySelector("#req-sharing-recipients").value.split(/[\s,]+/).filter(Boolean);
+    error.textContent = "";
+    submit.disabled = true;
+    try {
+      await api(`/api/reqs/${encodeURIComponent(dialog.dataset.req)}/share`,
+        { method: "PUT", body: JSON.stringify({ recipients }) });
+      dialog.close();
+      await loadDashboard();
+      toast("Acceso actualizado");
+    } catch (failure) { error.textContent = errorMessage(failure); }
+    finally { submit.disabled = false; }
+  });
+}
+
+function showAppLogin() {
+  const dialog = document.querySelector("#app-login-dialog");
+  const form = document.querySelector("#app-login-form");
+  dialog.setAttribute("closedby", "none");
+  dialog.addEventListener("cancel", (event) => event.preventDefault());
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const submit = form.querySelector('button[type="submit"]');
+    const password = document.querySelector("#app-login-password");
+    const error = document.querySelector("#app-login-error");
+    error.textContent = "";
+    submit.disabled = true;
+    try {
+      await api("/api/session", { method: "POST", body: JSON.stringify({
+        username: document.querySelector("#app-login-username").value, password: password.value,
+      }) });
+      window.location.reload();
+    } catch (failure) { error.textContent = errorMessage(failure); }
+    finally {
+      password.value = "";
+      submit.disabled = false;
+    }
+  });
+  dialog.showModal();
+}
+
 async function start() {
   try {
+    multiuser = document.body.dataset.monitorMode === "multiuser";
+    if (multiuser) {
+      const session = await fetch("/api/session");
+      if (session.status === 401) {
+        showAppLogin();
+        return;
+      }
+      if (!session.ok) throw new Error("No se pudo comprobar el acceso a la aplicación");
+      appUsername = (await session.json()).username;
+      const logout = document.querySelector("#app-logout");
+      logout.textContent = `Cerrar sesión (${appUsername})`;
+      logout.hidden = false;
+      logout.addEventListener("click", async () => {
+        logout.disabled = true;
+        try {
+          await api("/api/session", { method: "DELETE" });
+          window.location.replace("/");
+        } catch (failure) {
+          toast(errorMessage(failure));
+          logout.disabled = false;
+        }
+      });
+      for (const setting of document.querySelectorAll("[data-local-monitor-setting]")) setting.hidden = true;
+      document.querySelector("#credentials-button span").textContent = "Acceso al portal";
+      setupSharing();
+    }
     await loadDashboard();
   } catch (error) {
     toast(errorMessage(error));
@@ -1983,7 +2111,7 @@ async function start() {
 
 start();
 window.setInterval(() => {
-  if (!state.dashboard?.monitor?.running) loadDashboard(true);
+  if ((!multiuser || appUsername) && !state.dashboard?.monitor?.running) loadDashboard(true);
 }, 15_000);
 
 export {};

@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
@@ -13,10 +14,37 @@ import { eligibleReqs, isValidReviewTime, lockedReqs } from "./finalized-req-loc
 import { repositoryRequestMicroservices } from "./req-details.js";
 import { closureOutcome } from "./closure-outcome.js";
 import { commentCalendarDate, deriveCommentCycle, parseDateOnlyDeadline, type CycleComment } from "./deadline.js";
+import { AppAccounts } from "./app-accounts.js";
+import { AppAccess } from "./app-access.js";
 
 loadAuthEnvironment();
 
 const HOST = process.env.MONITOR_API_HOST ?? "127.0.0.1";
+const USER_ROOT = process.env.MONITOR_USER_DATA_DIR ? path.resolve(process.env.MONITOR_USER_DATA_DIR) : null;
+const PUBLIC_ORIGIN = process.env.MONITOR_PUBLIC_ORIGIN ?? "";
+const appAccess = USER_ROOT ? new AppAccess(new AppAccounts(path.join(USER_ROOT, "accounts")), PUBLIC_ORIGIN) : null;
+const accountScope = new AsyncLocalStorage<string>();
+
+function userData(legacyPath: string, name = path.basename(legacyPath)): string {
+  const account = accountScope.getStore();
+  if (!account) {
+    if (USER_ROOT) throw new Error("Missing account scope");
+    return legacyPath;
+  }
+  return path.join(USER_ROOT!, "data", account, name);
+}
+
+function destinations(): string[] {
+  return USER_ROOT ? readSettings().teamsWebhookUrls ?? [] : teamsDestinations();
+}
+
+function accountNames(): string[] {
+  const directory = path.join(USER_ROOT!, "accounts");
+  if (!fs.existsSync(directory)) return [];
+  return fs.readdirSync(directory, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && /^[a-z0-9][a-z0-9._-]{0,63}\.json$/.test(entry.name))
+    .map((entry) => entry.name.slice(0, -5));
+}
 const PORT = Number(process.env.MONITOR_API_PORT ?? "8787");
 const teamsDockerGateway = (() => {
   if (process.env.MONITOR_TEAMS_TRUST_DOCKER_GATEWAY !== "true") return undefined;
@@ -76,6 +104,7 @@ type MonitorSettings = {
   unlockedFinalizedReqs?: Record<string, string>;
   manuallyLockedReqs?: string[];
   intervalMinutes?: number;
+  sharedWith?: Record<string, string[]>;
 };
 
 type ScheduleDecision = {
@@ -85,17 +114,30 @@ type ScheduleDecision = {
 
 let child: ChildProcess | null = null;
 let activeTask: "monitor" | "query" | "auth" | null = null;
+let shuttingDown = false;
 let allowOutsideHoursRuns = false;
 let intervalMinutes = INTERVAL_MINUTES;
 let nextMonitorTimer: ReturnType<typeof setTimeout> | null = null;
-const monitorStatus: MonitorStatus = {
-  running: false,
-  selectedReqs: null,
-  startedAt: null,
-  finishedAt: null,
-  exitCode: null,
-  authRequired: false,
-};
+function emptyMonitorStatus(): MonitorStatus {
+  return {
+    running: false,
+    selectedReqs: null,
+    startedAt: null,
+    finishedAt: null,
+    exitCode: null,
+    authRequired: false,
+  };
+}
+const monitorStatus = emptyMonitorStatus();
+const accountStatuses = new Map<string, MonitorStatus>();
+
+function scopedMonitorStatus(): MonitorStatus {
+  const account = accountScope.getStore();
+  if (!account) return monitorStatus;
+  let status = accountStatuses.get(account);
+  if (!status) accountStatuses.set(account, status = emptyMonitorStatus());
+  return status;
+}
 
 function colombiaTime(date: Date): {
   date: string;
@@ -198,13 +240,19 @@ function serveWeb(response: ServerResponse, file: string, contentType: string, d
     "X-Frame-Options": "DENY",
   });
   const body = fs.readFileSync(filePath);
-  response.end(nonce ? body.toString("utf8").replace("__GRID_STYLE_NONCE__", nonce) : body);
+  if (!nonce) {
+    response.end(body);
+    return;
+  }
+  const html = body.toString("utf8").replace("__GRID_STYLE_NONCE__", nonce);
+  response.end(USER_ROOT ? html.replace('data-monitor-mode="local"', 'data-monitor-mode="multiuser"') : html);
 }
 
 function readReqs(): string[] {
-  if (!fs.existsSync(REQ_FILE)) return [];
+  const file = userData(REQ_FILE, "reqs.txt");
+  if (!fs.existsSync(file)) return [];
   return fs
-    .readFileSync(REQ_FILE, "utf8")
+    .readFileSync(file, "utf8")
     .split(/\r?\n/)
     .map((line) => line.trim().toUpperCase())
     .filter((line) => line && !line.startsWith("#"));
@@ -219,10 +267,11 @@ function validateReqs(values: unknown): string[] {
 }
 
 function writeReqs(reqs: string[]): void {
-  fs.mkdirSync(path.dirname(REQ_FILE), { recursive: true });
-  const temporary = `${REQ_FILE}.tmp`;
-  fs.writeFileSync(temporary, reqs.length > 0 ? `${reqs.join("\n")}\n` : "", "utf8");
-  fs.renameSync(temporary, REQ_FILE);
+  const file = userData(REQ_FILE, "reqs.txt");
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temporary = `${file}.tmp`;
+  fs.writeFileSync(temporary, reqs.length > 0 ? `${reqs.join("\n")}\n` : "", { encoding: "utf8", mode: 0o600 });
+  fs.renameSync(temporary, file);
 }
 
 function mergeReqLists(current: string[], requested: string[]): string[] {
@@ -230,9 +279,10 @@ function mergeReqLists(current: string[], requested: string[]): string[] {
 }
 
 function readResults(): unknown[] {
-  if (!fs.existsSync(RESULTS_FILE)) return [];
+  const file = userData(RESULTS_FILE);
+  if (!fs.existsSync(file)) return [];
   try {
-    const value = JSON.parse(fs.readFileSync(RESULTS_FILE, "utf8")) as unknown;
+    const value = JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
     if (!Array.isArray(value)) return [];
     return value.map((item: unknown) => {
       if (!item || typeof item !== "object") return item;
@@ -274,8 +324,9 @@ function readResults(): unknown[] {
 }
 
 function readLockResults(): { req: string; status?: string | null; checkedAt?: string | null }[] {
-  if (!fs.existsSync(RESULTS_FILE)) return [];
-  const value = JSON.parse(fs.readFileSync(RESULTS_FILE, "utf8")) as unknown;
+  const file = userData(RESULTS_FILE);
+  if (!fs.existsSync(file)) return [];
+  const value = JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
   if (!Array.isArray(value) || value.some((result) => !result || typeof result !== "object" ||
     typeof result.req !== "string" || !REQ_PATTERN.test(result.req) ||
     (result.status != null && typeof result.status !== "string") ||
@@ -308,19 +359,30 @@ function removeManualStateForRemovedReqs(reqs: string[]): void {
   const kept = saved && Object.fromEntries(Object.entries(saved).filter(([req]) => reqs.includes(req)));
   const savedLocks = settings.manuallyLockedReqs;
   const keptLocks = savedLocks?.filter((req) => reqs.includes(req));
+  const keptShares = settings.sharedWith &&
+    Object.fromEntries(Object.entries(settings.sharedWith).filter(([req]) => reqs.includes(req)));
   if ((kept && Object.keys(kept).length !== Object.keys(saved).length) ||
-      (keptLocks && keptLocks.length !== savedLocks?.length)) {
-    writeSettings({ ...settings, unlockedFinalizedReqs: kept, manuallyLockedReqs: keptLocks });
+      (keptLocks && keptLocks.length !== savedLocks?.length) ||
+      (keptShares && Object.keys(keptShares).length !== Object.keys(settings.sharedWith!).length)) {
+    writeSettings({ ...settings, unlockedFinalizedReqs: kept, manuallyLockedReqs: keptLocks, sharedWith: keptShares });
   }
 }
 
 function readSettings(): MonitorSettings {
-  if (!fs.existsSync(SETTINGS_FILE)) return {};
-  const value = JSON.parse(fs.readFileSync(SETTINGS_FILE, "utf8")) as unknown;
+  const file = userData(SETTINGS_FILE, "settings.json");
+  if (!fs.existsSync(file)) return {};
+  const value = JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
   if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error(`Configuración inválida en ${SETTINGS_FILE}`);
+    throw new Error(`Configuración inválida en ${file}`);
   }
   const settings = value as MonitorSettings;
+  if (USER_ROOT && settings.sharedWith !== undefined &&
+      (!settings.sharedWith || typeof settings.sharedWith !== "object" || Array.isArray(settings.sharedWith) ||
+      Object.entries(settings.sharedWith).some(([req, recipients]) =>
+        !/^REQ\d+$/.test(req) || !Array.isArray(recipients) ||
+        recipients.some((recipient) => typeof recipient !== "string")))) {
+    throw new Error("Invalid REQ grants");
+  }
   if (settings.intervalMinutes !== undefined) validateIntervalMinutes(settings.intervalMinutes);
   if (settings.unlockedFinalizedReqs !== undefined &&
     (!settings.unlockedFinalizedReqs || typeof settings.unlockedFinalizedReqs !== "object" ||
@@ -387,18 +449,19 @@ function loadRuntimeSettings(): void {
 }
 
 function writeSettings(settings: MonitorSettings): void {
-  fs.mkdirSync(path.dirname(SETTINGS_FILE), { recursive: true });
-  const temporary = `${SETTINGS_FILE}.tmp`;
+  const file = userData(SETTINGS_FILE, "settings.json");
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temporary = `${file}.tmp`;
   fs.writeFileSync(temporary, `${JSON.stringify(settings, null, 2)}\n`, {
     encoding: "utf8",
     mode: 0o600,
   });
-  fs.renameSync(temporary, SETTINGS_FILE);
+  fs.renameSync(temporary, file);
 }
 
 function saveTeamsWebhook(value: unknown, slot: unknown = 0): void {
   const url = validateNewTeamsWebhook(value);
-  const urls = teamsDestinations();
+  const urls = destinations();
   const index = slot === "append" ? urls.length : slot;
   if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index > urls.length || index >= 10) {
     throw new Error("Posición de destino inválida");
@@ -409,7 +472,7 @@ function saveTeamsWebhook(value: unknown, slot: unknown = 0): void {
   urls[index] = url;
   const { teamsWebhookUrl: _legacy, ...settings } = readSettings();
   writeSettings({ ...settings, teamsWebhookUrls: urls });
-  process.env.REQ_MONITOR_TEAMS_DESTINATIONS = JSON.stringify(urls);
+  if (!USER_ROOT) process.env.REQ_MONITOR_TEAMS_DESTINATIONS = JSON.stringify(urls);
 }
 
 function saveOutsideHoursRuns(value: unknown): boolean {
@@ -429,7 +492,7 @@ function saveIntervalMinutes(value: unknown): number {
 
 function webhookStatus(): { configured: boolean; count: number; source: "runtime" | "environment" | "none" } {
   const settings = readSettings();
-  const count = teamsDestinations().length;
+  const count = destinations().length;
   return {
     configured: count > 0,
     count,
@@ -585,49 +648,62 @@ async function readBody(request: IncomingMessage): Promise<unknown> {
   }
 }
 
-function runMonitor(source = "manual", selectedReqs: string[] | null = null): boolean {
+function runMonitor(source = "manual", selectedReqs: string[] | null = null, onClose?: () => void): boolean {
   if (child || activeTask) return false;
+  const status = scopedMonitorStatus();
+  const logFile = userData(LOG_FILE);
+  const progressFile = userData(PROGRESS_FILE);
+  const urls = destinations();
+  const warn = USER_ROOT
+    ? createAccessWarning(userData(path.join(ARTIFACTS_DIR, "teams-access-warning")), () =>
+      postToTeams("Mi Asistencia 360: renová la sesión\nEl monitor no puede consultar las REQ. Abrí el tablero y usá «Iniciar sesión» para recuperar el acceso.", false, null, [], urls))
+    : notifyAccessRequired;
   let sessionVersion: string | undefined;
-  if (teamsDestinations().length) {
+  if (urls.length) {
     try { sessionVersion = savedSessionVersion(AUTH_FILE); }
     catch { console.error("No se pudo identificar la sesión para el aviso a Teams."); }
   }
-  fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true });
-  fs.writeFileSync(PROGRESS_FILE, "", { mode: 0o600 });
-  fs.chmodSync(PROGRESS_FILE, 0o600);
-  const log = fs.createWriteStream(LOG_FILE, { flags: "a" });
+  fs.mkdirSync(path.dirname(logFile), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(progressFile, "", { mode: 0o600 });
+  fs.chmodSync(progressFile, 0o600);
+  const log = fs.createWriteStream(logFile, { flags: "a", mode: 0o600 });
   const tsxCli = path.resolve("node_modules/tsx/dist/cli.mjs");
 
-  monitorStatus.running = true;
-  monitorStatus.selectedReqs = selectedReqs;
-  monitorStatus.startedAt = new Date().toISOString();
-  monitorStatus.finishedAt = null;
-  monitorStatus.exitCode = null;
-  monitorStatus.authRequired = false;
+  status.running = true;
+  status.selectedReqs = selectedReqs;
+  status.startedAt = new Date().toISOString();
+  status.finishedAt = null;
+  status.exitCode = null;
+  status.authRequired = false;
   activeTask = "monitor";
-  log.write(`\n[${monitorStatus.startedAt}] Inicio ${source}\n`);
+  log.write(`\n[${status.startedAt}] Inicio ${source}\n`);
 
-  child = spawn(process.execPath, [tsxCli, "monitor-req.ts", ...(selectedReqs?.flatMap((req) => ["--req", req]) ?? [])], {
+  const input = selectedReqs?.flatMap((req) => ["--req", req]) ?? (USER_ROOT ? ["--file", userData(REQ_FILE, "reqs.txt")] : []);
+  const outputs = USER_ROOT
+    ? ["--output", userData(RESULTS_FILE), "--state", userData(path.join(ARTIFACTS_DIR, "req-status.json"))] : [];
+  child = spawn(process.execPath, [tsxCli, "monitor-req.ts", ...input, ...outputs], {
     cwd: process.cwd(),
-    env: { ...process.env, MONITOR_PROGRESS_FILE: PROGRESS_FILE },
+    env: { ...process.env, MONITOR_PROGRESS_FILE: progressFile,
+      ...(USER_ROOT ? { REQ_MONITOR_TEAMS_DESTINATIONS: JSON.stringify(urls), AUTH_FILE } : {}) },
     stdio: ["ignore", "pipe", "pipe"],
   });
   child.stdout?.pipe(log, { end: false });
   child.stderr?.pipe(log, { end: false });
-  child.stderr?.on("data", monitorAuthErrorDetector(() => { monitorStatus.authRequired = true; }));
+  child.stderr?.on("data", monitorAuthErrorDetector(() => { status.authRequired = true; }));
   child.on("error", (error) => log.write(`Error iniciando monitor: ${error.message}\n`));
   child.on("close", (code) => {
-    if (monitorStatus.authRequired && sessionVersion !== undefined) {
-      void notifyAccessRequired(sessionVersion).catch(() => {
+    if (status.authRequired && sessionVersion !== undefined) {
+      void warn(sessionVersion).catch(() => {
         console.error("No se pudo completar el aviso de sesión a Teams.");
       });
     }
-    monitorStatus.running = false;
-    monitorStatus.finishedAt = new Date().toISOString();
-    monitorStatus.exitCode = code;
-    log.end(`[${monitorStatus.finishedAt}] Fin, código ${code}\n`);
+    status.running = false;
+    status.finishedAt = new Date().toISOString();
+    status.exitCode = code;
+    log.end(`[${status.finishedAt}] Fin, código ${code}\n`);
     child = null;
     activeTask = null;
+    if (!shuttingDown) onClose?.();
   });
   return true;
 }
@@ -638,6 +714,32 @@ function runScheduledMonitor(logSkipped = false): void {
     if (logSkipped) console.log(`Ciclo inicial omitido: ${decision.reason}`);
     return;
   }
+  if (USER_ROOT) {
+    if (activeTask || child) return;
+    let users: string[];
+    try {
+      users = accountNames();
+    } catch {
+      console.error("Ciclo omitido: no se pudieron leer las cuentas");
+      return;
+    }
+    const advance = () => {
+      while (users.length && effectiveScheduleDecision().allowed && !shuttingDown) {
+        const username = users.shift()!;
+        try {
+          if (accountScope.run(username, () => runScheduledAccount(false, advance))) return;
+        } catch {
+          console.error("Ciclo omitido: configuración de una cuenta no disponible");
+        }
+      }
+    };
+    advance();
+    return;
+  }
+  runScheduledAccount(logSkipped);
+}
+
+function runScheduledAccount(logSkipped: boolean, onClose?: () => void): boolean {
   let configured: string[];
   let eligible: string[];
   try {
@@ -645,15 +747,17 @@ function runScheduledMonitor(logSkipped = false): void {
     eligible = currentEligibleReqs(configured);
   } catch {
     console.error("Ciclo omitido: no se pudo verificar el bloqueo de REQ");
-    return;
+    return false;
   }
   if (!eligible.length) {
     if (logSkipped) console.log("Ciclo omitido: no hay REQ desbloqueadas para monitorear");
-    return;
+    return false;
   }
-  if (!runMonitor("programado", eligible.length === configured.length ? null : eligible)) {
+  const started = runMonitor("programado", eligible.length === configured.length ? null : eligible, onClose);
+  if (!started) {
     console.log("Ciclo omitido: monitor todavía ejecutándose");
   }
+  return started;
 }
 
 function scheduleNextMonitor(): void {
@@ -672,8 +776,8 @@ function scheduleNextMonitor(): void {
 
 async function queryReqs(reqs: string[]): Promise<unknown[]> {
   if (child || activeTask) throw new Error("El monitor está ocupado");
-  fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
-  const output = path.join(ARTIFACTS_DIR, `manual-query-${Date.now()}.json`);
+  const output = userData(path.join(ARTIFACTS_DIR, `manual-query-${Date.now()}.json`));
+  fs.mkdirSync(path.dirname(output), { recursive: true, mode: 0o700 });
   const tsxCli = path.resolve("node_modules/tsx/dist/cli.mjs");
   const args = [tsxCli, "check-req.ts", ...reqs.flatMap((req) => ["--req", req]), "--output", output];
   let stderr = "";
@@ -747,9 +851,76 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
     return;
   }
   if (request.method === "GET" && url.pathname === "/api/config") {
-    json(response, 200, { localOnly: true });
+    json(response, 200, USER_ROOT ? { localOnly: false, multiuser: true } : { localOnly: true });
     return;
   }
+  if (!appAccess) return handleApi(request, response, url);
+  if (!url.pathname.startsWith("/api/")) {
+    json(response, 404, { error: "Ruta no encontrada" });
+    return;
+  }
+  if (!appAccess.allows(request)) {
+    json(response, 403, { error: "Origen no permitido" });
+    return;
+  }
+  if (url.pathname === "/api/session" && request.method === "POST") {
+    const result = await appAccess.login(request, response, await readBody(request));
+    json(response, result.status, result.username ? { username: result.username } :
+      { error: result.status === 429 ? "Demasiados intentos. Intentá de nuevo." : "Usuario o contraseña incorrectos" });
+    return;
+  }
+  const username = appAccess.user(request);
+  if (!username) {
+    json(response, 401, { error: "Iniciá sesión en la aplicación" });
+    return;
+  }
+  if (url.pathname === "/api/session" && request.method === "GET") {
+    json(response, 200, { username });
+    return;
+  }
+  if (url.pathname === "/api/session" && request.method === "DELETE") {
+    appAccess.logout(request, response);
+    json(response, 200, { signedOut: true });
+    return;
+  }
+  await accountScope.run(username, () => handleApi(request, response, url));
+}
+
+function attachmentIsVisible(value: unknown, url: string): boolean {
+  if (Array.isArray(value)) return value.some((item) => attachmentIsVisible(item, url));
+  if (!value || typeof value !== "object") return false;
+  const record = value as Record<string, unknown>;
+  return (Array.isArray(record.attachments) && record.attachments.some((item) => item?.url === url)) ||
+    Object.values(record).some((item) => attachmentIsVisible(item, url));
+}
+
+function resultsForReqs(reqs: string[]): Array<{ req: string }> {
+  const allowed = new Set(reqs);
+  return readResults().filter((item): item is { req: string } =>
+    Boolean(item && typeof item === "object" && "req" in item &&
+      typeof item.req === "string" && allowed.has(item.req)));
+}
+
+function incomingShares(): Array<{ req: string; owner: string; result: unknown }> {
+  const recipient = accountScope.getStore()!;
+  return accountNames().filter((name) => name !== recipient).flatMap((owner) => accountScope.run(owner, () => {
+    const { sharedWith } = readSettings();
+    const shared = readReqs().filter((req) => sharedWith?.[req]?.includes(recipient));
+    if (!shared.length) return [];
+    const results = resultsForReqs(shared);
+    return shared.map((req) => ({ req, owner, result: results.find((item) => item.req === req) ?? null }));
+  }));
+}
+
+function claimedByAnotherAccount(reqs: string[]): boolean {
+  if (!USER_ROOT) return false;
+  const username = accountScope.getStore();
+  const requested = new Set(reqs);
+  return accountNames().some((owner) => owner !== username &&
+    accountScope.run(owner, () => readReqs().some((req) => requested.has(req))));
+}
+
+async function handleApi(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
   if (request.method === "GET" && url.pathname === "/api/auth/status") {
     json(response, 200, localAuthStatus(AUTH_FILE));
     return;
@@ -762,13 +933,14 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
   if (request.method === "GET" && url.pathname === "/api/dashboard") {
     const schedule = effectiveScheduleDecision();
     const reqs = readReqs();
+    const status = scopedMonitorStatus();
     json(response, 200, {
       reqs,
-      results: readResults(),
+      results: USER_ROOT ? resultsForReqs(reqs) : readResults(),
       lockedReqs: currentLockedReqs(reqs),
-      monitor: { ...monitorStatus, activeTask },
-      progress: monitorStatus.startedAt
-        ? { startedAt: monitorStatus.startedAt, items: readMonitorProgress(PROGRESS_FILE) }
+      monitor: { ...status, activeTask },
+      progress: status.startedAt
+        ? { startedAt: status.startedAt, items: readMonitorProgress(userData(PROGRESS_FILE)) }
         : null,
       schedule: {
         ...schedule,
@@ -777,11 +949,12 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
       },
       settings: { teamsWebhook: webhookStatus(), allowOutsideHoursRuns, intervalMinutes },
       auth: localAuthStatus(AUTH_FILE),
+      ...(USER_ROOT ? { sharedReqs: incomingShares(), sharedWith: readSettings().sharedWith ?? {} } : {}),
     });
     return;
   }
   const revealTeamsWebhooks = request.method === "POST" && url.pathname === "/api/settings/teams-webhook/reveal";
-  if (revealTeamsWebhooks || (request.method === "PUT" && url.pathname === "/api/settings/teams-webhook")) {
+  if (!USER_ROOT && (revealTeamsWebhooks || (request.method === "PUT" && url.pathname === "/api/settings/teams-webhook"))) {
     const host = request.headers.host ?? "";
     const origin = request.headers.origin;
     const peer = request.socket.remoteAddress?.replace(/^::ffff:/, "");
@@ -791,21 +964,31 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
       json(response, 403, { error: "La configuración de Teams solo está disponible desde el tablero local" });
       return;
     }
-    if (revealTeamsWebhooks) {
-      json(response, 200, { urls: teamsDestinations() });
-      return;
-    }
+  }
+  if (revealTeamsWebhooks) {
+    json(response, 200, { urls: destinations() });
+    return;
+  }
+  if (request.method === "PUT" && url.pathname === "/api/settings/teams-webhook") {
     const body = await readBody(request) as { url?: unknown; slot?: unknown } | null;
     saveTeamsWebhook(body?.url, body?.slot);
     json(response, 200, { teamsWebhook: webhookStatus() });
     return;
   }
   if (request.method === "PUT" && url.pathname === "/api/settings/outside-hours") {
+    if (USER_ROOT) {
+      json(response, 403, { error: "El horario es una configuración del servidor" });
+      return;
+    }
     const body = await readBody(request) as { allowOutsideHoursRuns?: unknown };
     json(response, 200, { allowOutsideHoursRuns: saveOutsideHoursRuns(body.allowOutsideHoursRuns) });
     return;
   }
   if (request.method === "PUT" && url.pathname === "/api/settings/interval") {
+    if (USER_ROOT) {
+      json(response, 403, { error: "El intervalo es una configuración del servidor" });
+      return;
+    }
     const body = await readBody(request) as { intervalMinutes?: unknown };
     json(response, 200, { intervalMinutes: saveIntervalMinutes(body.intervalMinutes) });
     return;
@@ -819,6 +1002,10 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
     const reqs = forceReplace || !wouldShrink
       ? requestedReqs
       : mergeReqLists(currentReqs, requestedReqs);
+    if (claimedByAnotherAccount(reqs)) {
+      json(response, 409, { error: "Una REQ ya está asignada a otra cuenta" });
+      return;
+    }
     removeManualStateForRemovedReqs(reqs);
     writeReqs(reqs);
     json(response, 200, {
@@ -831,9 +1018,36 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
   if (request.method === "POST" && url.pathname === "/api/reqs") {
     const body = await readBody(request) as { req?: unknown; reqs?: unknown };
     const additions = validateReqs(body.reqs ?? [body.req]);
+    if (claimedByAnotherAccount(additions)) {
+      json(response, 409, { error: "Una REQ ya está asignada a otra cuenta" });
+      return;
+    }
     const reqs = [...new Set([...readReqs(), ...additions])];
     writeReqs(reqs);
     json(response, 201, { reqs });
+    return;
+  }
+  const shareRoute = USER_ROOT && url.pathname.match(/^\/api\/reqs\/(REQ\d+)\/share$/i);
+  if (request.method === "PUT" && shareRoute) {
+    const req = shareRoute[1].toUpperCase();
+    const body = await readBody(request) as { recipients?: unknown } | null;
+    if (!readReqs().includes(req)) {
+      json(response, 404, { error: "REQ no monitoreada" });
+      return;
+    }
+    const users = new Set(accountNames().filter((name) => name !== accountScope.getStore()));
+    if (!Array.isArray(body?.recipients) || body.recipients.some((name) =>
+      typeof name !== "string" || !users.has(name.toLowerCase()))) {
+      json(response, 400, { error: "Indicá usuarios de la aplicación válidos" });
+      return;
+    }
+    const recipients: string[] = [...new Set(body.recipients.map((name: string) => name.toLowerCase()))];
+    const settings = readSettings();
+    const sharedWith = { ...settings.sharedWith };
+    if (recipients.length) sharedWith[req] = recipients;
+    else delete sharedWith[req];
+    writeSettings({ ...settings, sharedWith });
+    json(response, 200, { req, recipients });
     return;
   }
   const lockRoute = url.pathname.match(/^\/api\/reqs\/([^/]+)\/lock$/);
@@ -850,6 +1064,10 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
     const body = await readBody(request) as { locked?: unknown } | null;
     if (child || activeTask) {
       json(response, 409, { error: "Monitor ocupado; intenta nuevamente al finalizar" });
+      return;
+    }
+    if (USER_ROOT && !readReqs().includes(req)) {
+      json(response, 404, { error: "REQ no monitoreada" });
       return;
     }
     if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.locked !== "boolean") {
@@ -881,6 +1099,10 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
   if (request.method === "DELETE" && url.pathname.startsWith("/api/reqs/")) {
     const req = decodeURIComponent(url.pathname.slice("/api/reqs/".length)).toUpperCase();
     if (!REQ_PATTERN.test(req)) throw new Error(`REQ inválida: ${req}`);
+    if (USER_ROOT && !readReqs().includes(req)) {
+      json(response, 404, { error: "REQ no monitoreada" });
+      return;
+    }
     const reqs = readReqs().filter((item) => item !== req);
     removeManualStateForRemovedReqs(reqs);
     writeReqs(reqs);
@@ -935,6 +1157,10 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
     }
     const body = await readBody(request) as { req?: unknown; reqs?: unknown };
     const reqs = validateReqs(body.reqs ?? [body.req]);
+    if (USER_ROOT && reqs.some((req) => !readReqs().includes(req))) {
+      json(response, 404, { error: "REQ no monitoreada" });
+      return;
+    }
     if (reqs.length === 0) throw new Error("Debes indicar al menos una REQ");
     if (reqs.length > MAX_QUERY_REQS) {
       throw new Error(`Puedes consultar máximo ${MAX_QUERY_REQS} REQ a la vez`);
@@ -944,6 +1170,16 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
   }
   if (request.method === "POST" && url.pathname === "/api/attachments/download") {
     const body = await readBody(request) as { url?: unknown };
+    if (USER_ROOT) {
+      const ownReqs = readReqs();
+      const attachmentUrl = body?.url;
+      if (typeof attachmentUrl !== "string" ||
+          (!resultsForReqs(ownReqs).some((item) => attachmentIsVisible(item, attachmentUrl)) &&
+           !incomingShares().some(({ result }) => attachmentIsVisible(result, attachmentUrl)))) {
+        json(response, 404, { error: "Adjunto no disponible" });
+        return;
+      }
+    }
     await downloadAttachment(body.url, response);
     return;
   }
@@ -954,19 +1190,30 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
     }
     const body = await readBody(request) as { username?: unknown; password?: unknown };
     await renewPortalSession(body.username, body.password);
+    for (const status of accountStatuses.values()) status.authRequired = false;
     json(response, 200, { authenticated: true });
     return;
   }
   if (request.method === "GET" && url.pathname === "/api/monitor/status") {
-    json(response, 200, { ...monitorStatus, activeTask });
+    json(response, 200, { ...scopedMonitorStatus(), activeTask });
     return;
   }
   json(response, 404, { error: "Ruta no encontrada" });
 }
 
 async function main(): Promise<void> {
-  fs.rmSync(LEGACY_API_TOKEN_FILE, { force: true });
-  loadRuntimeSettings();
+  if (USER_ROOT) {
+    if (!/^https:\/\/[^/]+$/.test(PUBLIC_ORIGIN) || new URL(PUBLIC_ORIGIN).origin !== PUBLIC_ORIGIN) {
+      throw new Error("MONITOR_PUBLIC_ORIGIN must be an exact HTTPS origin");
+    }
+    fs.mkdirSync(USER_ROOT, { mode: 0o700, recursive: true });
+    const directory = fs.lstatSync(USER_ROOT);
+    if (!directory.isDirectory() || (directory.mode & 0o077) !== 0 ||
+        (process.getuid && directory.uid !== process.getuid())) throw new Error("Unsafe user data directory");
+  } else {
+    fs.rmSync(LEGACY_API_TOKEN_FILE, { force: true });
+    loadRuntimeSettings();
+  }
   if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65_535) {
     throw new Error(`Puerto inválido: ${PORT}`);
   }
@@ -977,8 +1224,9 @@ async function main(): Promise<void> {
   const server = http.createServer((request, response) => {
     handle(request, response).catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
-      json(response, /inválida|arreglo|grande|JSON|intervalMinutes/i.test(message) ? 400 : 500, {
-        error: message,
+      const code = /inválida|arreglo|grande|JSON|intervalMinutes/i.test(message) ? 400 : 500;
+      json(response, code, {
+        error: USER_ROOT && code === 500 ? "No se pudo completar la solicitud" : message,
       });
     });
   });
@@ -994,6 +1242,7 @@ async function main(): Promise<void> {
   });
 
   const shutdown = (): void => {
+    shuttingDown = true;
     if (nextMonitorTimer) clearTimeout(nextMonitorTimer);
     child?.kill("SIGTERM");
     server.close(() => process.exit(0));

@@ -584,13 +584,14 @@ export async function postToTeams(
   dryRun: boolean,
   actionUrl: string | null = PORTAL_URL,
   pullRequestUrls: string[] = [],
+  configuredDestinations?: string[],
 ): Promise<void> {
   if (dryRun) {
     console.log(`\n[DRY RUN]\n${message}\n`);
     return;
   }
 
-  const destinations = teamsDestinations();
+  const destinations = configuredDestinations ?? teamsDestinations();
   if (!destinations.length) throw new Error("Falta TEAMS_WEBHOOK_URL; configúralo para usar --test-notification");
   const body = JSON.stringify(buildTeamsPayload(message, actionUrl, pullRequestUrls));
   const delivery = await Promise.allSettled(destinations.map((destination) => sendTeamsDestination(destination, body)));
