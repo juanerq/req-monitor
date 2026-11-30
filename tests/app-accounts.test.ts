@@ -1,0 +1,54 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { AppAccounts, AppSessions } from "../app-accounts.js";
+
+test("provisions a private account and verifies credentials after reopening the store", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "app-accounts-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const directory = path.join(root, "accounts");
+  const password = "a long test password";
+  const accounts = new AppAccounts(directory);
+  const provisioned = await Promise.allSettled([accounts.create("Alice", password), accounts.create("ALICE", password)]);
+  assert.equal(provisioned.filter((result) => result.status === "fulfilled").length, 1);
+  assert.equal(provisioned.filter((result) => result.status === "rejected").length, 1);
+  await assert.rejects(accounts.create("../other", password), /Invalid username/);
+  await assert.rejects(accounts.create("other", "short"), /Invalid password/);
+  const stored = path.join(directory, "alice.json");
+  assert.equal((await fs.stat(stored)).mode & 0o777, 0o600);
+  const original = await fs.readFile(stored, "utf8");
+  assert.equal(original.includes(password), false);
+  await assert.rejects(accounts.create("ALICE", "another test password"), /already exists/);
+  assert.equal(await fs.readFile(stored, "utf8"), original);
+  const reopened = new AppAccounts(directory);
+  assert.equal(await reopened.verify("ALICE", password), "alice");
+  assert.equal(await reopened.verify("alice", "wrong password"), null);
+  assert.equal(await reopened.verify("missing", password), null);
+  const malformed = '{"salt":"bad","hash":"bad"}\n';
+  await fs.writeFile(stored, malformed);
+  await assert.rejects(reopened.verify("alice", password), /Invalid app account file/);
+  assert.equal(await fs.readFile(stored, "utf8"), malformed);
+  await fs.chmod(stored, 0o644);
+  await assert.rejects(reopened.verify("alice", password), /Unsafe app account file/);
+  assert.equal(await fs.readFile(stored, "utf8"), malformed);
+  await fs.chmod(directory, 0o755);
+  await assert.rejects(reopened.verify("alice", password), /Unsafe app accounts directory/);
+});
+
+test("issuing, revoking and expiring app sessions does not affect other accounts", () => {
+  const sessions = new AppSessions();
+  const first = sessions.issue("alice", 100);
+  const second = sessions.issue("bob", 200);
+  assert.notEqual(first, second);
+  assert.match(first, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(sessions.user("bad", 201), null);
+  assert.equal(sessions.user(first, 201), "alice");
+  assert.equal(sessions.user(second, 201), "bob");
+  sessions.revoke(first);
+  assert.equal(sessions.user(first, 202), null);
+  assert.equal(sessions.user(second, 202), "bob");
+  assert.equal(sessions.user(second, 199 + 8 * 60 * 60 * 1000), "bob");
+  assert.equal(sessions.user(second, 200 + 8 * 60 * 60 * 1000), null);
+});
