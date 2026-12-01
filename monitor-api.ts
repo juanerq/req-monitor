@@ -5,7 +5,9 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import Holidays from "date-holidays";
 import { chromium } from "playwright";
-import { authFilePath, loadAuthEnvironment, localAuthStatus, saveAuthSession, validateUsername } from "./auth-session.js";
+import { authFilePath, loadAuthEnvironment, validateUsername } from "./auth-session.js";
+import { listPortalAccounts, savePortalAccount } from "./portal-accounts.js";
+import { PortalRouting } from "./portal-routing.js";
 import { createAccessWarning, monitorAuthErrorDetector, savedSessionVersion } from "./monitor-auth.js";
 import { postToTeams, teamsDestinations } from "./monitor-req.js";
 import { readMonitorProgress } from "./monitor-progress.js";
@@ -44,6 +46,15 @@ const SETTINGS_FILE = path.resolve(
 );
 const LEGACY_API_TOKEN_FILE = path.join(path.dirname(REQ_FILE), "api-token");
 const AUTH_FILE = authFilePath();
+const portalRouting = new PortalRouting(AUTH_FILE);
+
+function portalAuthStatus() {
+  const accounts = listPortalAccounts(AUTH_FILE);
+  const status = { localSessionAvailable: accounts.length > 0, username: accounts[0]?.username ?? null };
+  return accounts.some(({ id }) => id !== "legacy")
+    ? { ...status, accounts: accounts.flatMap(({ username }) => username ? [username] : []) }
+    : status;
+}
 const APP_URL = process.env.APP_URL ??
   "https://miasistencia360-dwp.claro.com.co/dwp/app/#/catalog";
 const PORTAL_ORIGIN = new URL(APP_URL).origin;
@@ -456,15 +467,19 @@ function validateAttachmentUrl(value: unknown): URL {
   return url;
 }
 
-async function downloadAttachment(value: unknown, response: ServerResponse): Promise<void> {
+async function downloadAttachment(value: unknown, response: ServerResponse, req?: unknown): Promise<void> {
   const url = validateAttachmentUrl(value);
-  if (!fs.existsSync(AUTH_FILE)) {
+  const accounts = listPortalAccounts(AUTH_FILE);
+  const normalizedReq = typeof req === "string" ? req.toUpperCase() : "";
+  const preferred = REQ_PATTERN.test(normalizedReq) ? portalRouting.preferred(normalizedReq) : null;
+  const account = accounts.find(({ id }) => id === preferred) ?? accounts[0];
+  if (!account) {
     throw new Error("No existe sesión MiAsistencia360; usa Acceso");
   }
 
   const browser = await chromium.launch({ headless: true });
   try {
-    const context = await browser.newContext({ storageState: AUTH_FILE });
+    const context = await browser.newContext({ storageState: account.file });
     const page = await context.newPage();
     await page.goto(APP_URL, { waitUntil: "domcontentloaded", timeout: 60_000 });
 
@@ -560,7 +575,7 @@ async function renewPortalSession(usernameValue: unknown, passwordValue: unknown
     if (page.url().includes("-rsso.") || await passwordInput.isVisible().catch(() => false)) {
       throw new Error("No fue posible iniciar sesión; verifica usuario y contraseña");
     }
-    await saveAuthSession(context, username, AUTH_FILE);
+    await savePortalAccount(context, username, AUTH_FILE);
     monitorStatus.authRequired = false;
   } finally {
     await browser.close().catch(() => undefined);
@@ -589,7 +604,10 @@ function runMonitor(source = "manual", selectedReqs: string[] | null = null): bo
   if (child || activeTask) return false;
   let sessionVersion: string | undefined;
   if (teamsDestinations().length) {
-    try { sessionVersion = savedSessionVersion(AUTH_FILE); }
+    try {
+      const accounts = listPortalAccounts(AUTH_FILE);
+      sessionVersion = accounts.length ? accounts.map(({ file }) => savedSessionVersion(file)).join("|") : "missing";
+    }
     catch { console.error("No se pudo identificar la sesión para el aviso a Teams."); }
   }
   fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true });
@@ -751,7 +769,7 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
     return;
   }
   if (request.method === "GET" && url.pathname === "/api/auth/status") {
-    json(response, 200, localAuthStatus(AUTH_FILE));
+    json(response, 200, portalAuthStatus());
     return;
   }
 
@@ -776,7 +794,7 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
         intervalMinutes,
       },
       settings: { teamsWebhook: webhookStatus(), allowOutsideHoursRuns, intervalMinutes },
-      auth: localAuthStatus(AUTH_FILE),
+      auth: portalAuthStatus(),
     });
     return;
   }
@@ -943,8 +961,8 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
     return;
   }
   if (request.method === "POST" && url.pathname === "/api/attachments/download") {
-    const body = await readBody(request) as { url?: unknown };
-    await downloadAttachment(body.url, response);
+    const body = await readBody(request) as { url?: unknown; req?: unknown };
+    await downloadAttachment(body.url, response, body.req);
     return;
   }
   if (request.method === "POST" && url.pathname === "/api/auth/renew") {

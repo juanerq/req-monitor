@@ -14,7 +14,11 @@ Automatización Playwright para consultar REQ, detectar respuestas de agentes y 
 pnpm run auth
 ```
 
-Inicia sesión en el navegador. Cuando aparezca el catálogo, vuelve a la terminal y presiona Enter. La sesión se guarda en `AUTH_FILE` (por defecto `playwright/.auth/miasistencia.json`) y, cuando se proporciona, el usuario ingresado se guarda como etiqueta local en `username.json`, dentro de la misma carpeta privada. Nunca agregues estos archivos a Git. El nombre guardado no verifica la identidad del portal.
+Inicia sesión en el navegador. Cuando aparezca el catálogo, vuelve a la terminal y presiona Enter e indica el usuario del portal. Repite `pnpm run auth` o usa **Acceso** en el tablero para agregar otra cuenta. Si ingresas el mismo usuario, solo se renueva esa cuenta. El nombre guardado es una etiqueta local, no una identidad verificada.
+
+Las sesiones nuevas se guardan por cuenta junto a `AUTH_FILE` (por defecto `playwright/.auth/miasistencia.json`). Si ya existe la sesión anterior, se conserva. Nunca agregues los archivos de sesión ni las preferencias de REQ a Git; sus carpetas son privadas y la contraseña no se guarda.
+
+La consulta manual y el monitor prueban otra cuenta si el portal informa que la REQ no aparece o la sesión expiró. Cuando encuentran la REQ, recuerdan la cuenta para futuras consultas y descargas de sus adjuntos. Un error indeterminado, como un fallo de red, no equivale a que la REQ no exista.
 
 ## Consultar una REQ
 
@@ -218,7 +222,7 @@ Con API activa, abre `http://127.0.0.1:8787`. La interfaz permite:
 - El candado en **Acciones** permite bloquear o desbloquear cualquier REQ, incluso sin resultado previo. Las bloqueadas no participan en ejecuciones manuales ni programadas. Para una REQ `Finalizado`, el desbloqueo permite una nueva revisión incluso si sigue con ese estado; si la revisión vuelve a devolver `Finalizado`, se bloquea automáticamente. La fila coloreada identifica la REQ que está en revisión, sin texto adicional junto al número.
 - Consultar una REQ específica sin agregarla al monitoreo ni enviar alertas a Teams.
 - Descargar adjuntos mediante sesión autenticada del backend, sin abrir enlaces REST expirados.
-- Consultar desde `Acceso` si existe una sesión local y ver el usuario ingresado anteriormente, sin exponer contraseña ni cookies. Su presencia no confirma que el portal permita el acceso; `GET /api/auth/status` devuelve únicamente `localSessionAvailable` y `username`.
+- Consultar desde `Acceso` las cuentas locales guardadas sin exponer contraseña ni cookies. El estado local no garantiza acceso al portal; `GET /api/auth/status` devuelve `localSessionAvailable`, `username` y, si hay cuentas agregadas, sus etiquetas en `accounts`.
 - Iniciar sesión manualmente desde `Acceso` cuando el portal solicite nuevamente la contraseña. La contraseña se borra del formulario después del intento o al cerrarlo; no se guarda.
 - Si el monitor detecta que la sesión venció o falta, y Teams está configurado, envía un aviso para renovarla aunque el tablero esté cerrado. Una entrega aceptada no se repite para la misma sesión, incluso si el servicio se reinicia. Si el envío falla, se vuelve a intentar en una ejecución posterior que detecte el problema.
 

@@ -5,7 +5,9 @@ import readline from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import { conversationStatus, deriveCommentCycle, PORTAL_COMMENT_DATE_PATTERN, type ActiveDeadline } from "./deadline.js";
 import { closureOutcome, type ClosureOutcome } from "./closure-outcome.js";
-import { authFilePath, loadAuthEnvironment, saveAuthSession } from "./auth-session.js";
+import { authFilePath, loadAuthEnvironment } from "./auth-session.js";
+import { listPortalAccounts, savePortalAccount } from "./portal-accounts.js";
+import { PortalLookupError, PortalRouting } from "./portal-routing.js";
 import { extractPortalFieldsFromDom, parseReqDetails, type ReqDetails } from "./req-details.js";
 import { appendMonitorProgress } from "./monitor-progress.js";
 import { microservicesFromStaticAnalysisAttachments } from "./static-analysis-microservices.js";
@@ -89,7 +91,7 @@ Opciones:
   --file <ruta>      Archivo con una REQ por línea
   --output <ruta>    JSON de salida (predeterminado: ${DEFAULT_OUTPUT})
   --headed           Mostrar navegador durante la consulta
-  --login            Renovar la sesión autenticada
+  --login            Agregar o renovar una cuenta del portal
   --help             Mostrar esta ayuda
 `);
 }
@@ -179,7 +181,7 @@ async function renewLogin(context: BrowserContext): Promise<void> {
       throw new Error("La sesión no se completó; la pantalla de acceso sigue visible");
     }
     const username = await terminal.question("Usuario para recordar (no verificado por el portal): ");
-    await saveAuthSession(context, username, AUTH_FILE);
+    await savePortalAccount(context, username, AUTH_FILE);
   } finally {
     terminal.close();
   }
@@ -188,7 +190,7 @@ async function renewLogin(context: BrowserContext): Promise<void> {
 
 async function assertAuthenticated(page: Page): Promise<void> {
   if (await isLoginPage(page)) {
-    throw new Error("La sesión expiró.");
+    throw new PortalLookupError("expired", "La sesión expiró.");
   }
 }
 
@@ -250,27 +252,38 @@ async function openReq(page: Page, req: string): Promise<void> {
     .last();
   await searchButton.click();
 
-  await page.getByText(req, { exact: false }).first().waitFor({
-    state: "visible",
-    timeout: 30_000,
-  });
-
-  const details = page
-    .getByRole("link", { name: /^(detalles|details)$/i })
-    .or(page.locator('a[href*="#/events/details"]'))
-    .last();
-  if ((await details.count()) === 0) {
-    throw new Error("La REQ no apareció en los resultados");
+  const requested = page.getByText(new RegExp(`\\b${req}\\b`, "i"));
+  const noResults = page.getByText(/^(?:no (?:se )?(?:encontraron|encontr[oó]) (?:resultados|solicitudes)|sin resultados|no (?:results|requests) found)[.!]?$/i);
+  const login = page.locator('input[type="password"]:visible');
+  try {
+    await requested.or(noResults).or(login).filter({ visible: true }).first().waitFor({ timeout: 30_000 });
+  } catch (error) {
+    await assertAuthenticated(page);
+    throw error;
   }
-  await details.click();
-  await page.getByText(req, { exact: false }).first().waitFor({
-    state: "visible",
-    timeout: 30_000,
-  });
-  await page.getByRole("heading", { name: /(comentarios|comments)/i }).waitFor({
-    state: "visible",
-    timeout: 30_000,
-  });
+  await assertAuthenticated(page);
+  if (await noResults.filter({ visible: true }).count()) {
+    throw new PortalLookupError("not-found", "La REQ no apareció en los resultados");
+  }
+
+  const detailsLinks = page
+    .getByRole("link", { name: /^(detalles|details)$/i })
+    .or(page.locator('a[href*="#/events/details"]'));
+  const matchingRows = page.getByRole("row").filter({ has: requested });
+  const rowLinks = matchingRows.getByRole("link", { name: /^(detalles|details)$/i })
+    .or(matchingRows.locator('a[href*="#/events/details"]')).filter({ visible: true });
+  const details = await rowLinks.count() ? rowLinks : detailsLinks.filter({ visible: true });
+  if ((await details.count()) !== 1) {
+    throw new Error("No se pudo abrir el detalle de la REQ");
+  }
+  try {
+    await details.click();
+    await requested.filter({ visible: true }).first().waitFor({ timeout: 30_000 });
+    await page.getByRole("heading", { name: /(comentarios|comments)/i }).waitFor({ timeout: 30_000 });
+  } catch (error) {
+    await assertAuthenticated(page);
+    throw error;
+  }
 }
 
 async function extractFromDom(page: Page): Promise<{
@@ -520,22 +533,20 @@ async function inspectReq(page: Page, req: string): Promise<ReqResult> {
 
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
-  const storageStateExists = fs.existsSync(AUTH_FILE);
-  if (!options.login && !storageStateExists) {
+  const accounts = options.login ? [] : listPortalAccounts(AUTH_FILE);
+  if (!options.login && !accounts.length) {
     throw new Error(`No existe ${AUTH_FILE}. Ejecuta: pnpm run auth`);
   }
 
   const browser = await chromium.launch({ headless: !options.headed });
   try {
-    const context = await browser.newContext({
-      locale: "es-CO",
-      timezoneId: "America/Bogota",
-      ...(storageStateExists ? { storageState: AUTH_FILE } : {}),
-      acceptDownloads: false,
+    const contextFor = (file?: string) => browser.newContext({
+      locale: "es-CO", timezoneId: "America/Bogota",
+      ...(file ? { storageState: file } : {}), acceptDownloads: false,
     });
 
     if (options.login) {
-      await renewLogin(context);
+      await renewLogin(await contextFor());
       return;
     }
 
@@ -544,7 +555,8 @@ async function main(): Promise<void> {
       throw new Error("Indica --req, --file o REQ_NUMBER");
     }
 
-    const page = await context.newPage();
+    const pages = new Map<string, Page>();
+    const routing = new PortalRouting(AUTH_FILE);
     const results: ReqResult[] = [];
     const progressFile = process.env.MONITOR_PROGRESS_FILE;
     for (const req of reqs) {
@@ -553,7 +565,14 @@ async function main(): Promise<void> {
       let failed = false;
       let accessExpired = false;
       try {
-        results.push(await inspectReq(page, req));
+        results.push(await routing.search(req, accounts, async (account) => {
+          let page = pages.get(account.id);
+          if (!page) {
+            page = await (await contextFor(account.file)).newPage();
+            pages.set(account.id, page);
+          }
+          return inspectReq(page, req);
+        }));
       } catch (error) {
         failed = true;
         const message = error instanceof Error ? error.message : String(error);
@@ -590,7 +609,7 @@ async function main(): Promise<void> {
         accessExpired = /sesi[oó]n expir[oó]/i.test(message);
       }
       if (progressFile) appendMonitorProgress(progressFile, req, failed ? "error" : "success");
-      if (accessExpired) break;
+      if (accessExpired && accounts.length === 1) break;
     }
 
     fs.mkdirSync(path.dirname(options.output), { recursive: true });

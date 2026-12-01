@@ -803,7 +803,7 @@ test("stored conversation links and attachments remain safe and use the existing
     assert.equal(await files.getByRole("button").count(), 1, "invalid URLs are displayed without a download action");
     const [download] = await Promise.all([page.waitForEvent("download"), files.getByRole("button").click()]);
     assert.equal(download.suggestedFilename(), "report.pdf");
-    assert.deepEqual(payloads, [{ url }]);
+    assert.deepEqual(payloads, [{ url, req: "REQ001" }]);
   } finally {
     await browser.close();
   }

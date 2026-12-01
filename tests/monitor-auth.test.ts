@@ -94,7 +94,7 @@ test("renewing portal access clears only a successfully resolved monitor auth wa
       APP_URL: "https://portal.example/app", PORTAL_ORIGIN: "https://portal.example",
       AUTH_FILE: "synthetic-session.json", activeTask: null, child: null,
       validateUsername: () => {},
-      saveAuthSession: async () => { if (saveFails) throw new Error("Synthetic save failure"); },
+      savePortalAccount: async () => { if (saveFails) throw new Error("Synthetic save failure"); },
     });
     vm.runInContext(`${source}\nthis.renewForTest = renewPortalSession;`, context);
     return { monitorStatus, invoke: () => (context as { renewForTest: (user: string, password: string) => Promise<void> })

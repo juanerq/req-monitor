@@ -53,7 +53,7 @@ type DashboardPayload = {
   progress?: { startedAt: string | null; items?: Record<string, string> } | null;
   schedule?: { allowed: boolean; reason?: string; intervalMinutes?: number } | null;
   settings?: { allowOutsideHoursRuns?: boolean; intervalMinutes?: number; teamsWebhook?: { count: number } };
-  auth?: { localSessionAvailable?: boolean; username?: string | null };
+  auth?: { localSessionAvailable?: boolean; username?: string | null; accounts?: string[] };
 };
 
 type DashboardState = {
@@ -74,6 +74,7 @@ const state: DashboardState = {
   queryPendingReq: null,
 };
 let dashboardRequestSequence = 0;
+let queryResultReq: string | undefined;
 let progressPollTimer: number | null = null;
 let toastTimeout: number | null = null;
 let gridApi: any = null;
@@ -1162,8 +1163,11 @@ function renderDashboard(data: DashboardPayload) {
 
 function renderAuthStatus(auth) {
   const username = auth?.localSessionAvailable ? auth.username : null;
+  const accounts = auth?.accounts ?? [];
   const status = auth?.localSessionAvailable
-    ? `Sesión local disponible, sin verificar en el portal${username ? ` · Usuario guardado (sin verificar): ${username}` : ""}`
+    ? accounts.length > 0
+      ? `Sesiones locales disponibles, sin verificar en el portal: ${accounts.join(", ")}`
+      : `Sesión local disponible, sin verificar en el portal${username ? ` · Usuario guardado (sin verificar): ${username}` : ""}`
     : "Sin sesión local disponible · Inicia sesión desde Acceso";
   document.querySelector("#auth-status").textContent = status;
   document.querySelector("#credentials-session-status").textContent = status;
@@ -1197,6 +1201,7 @@ function updateProgressPolling(running) {
 }
 
 function renderQueryResult(result) {
+  queryResultReq = result.req;
   const comment = result.latestOperationsComment;
   const attachments = attachmentsWithDates(
     result,
@@ -1289,7 +1294,7 @@ function renderQueryResult(result) {
   elements.queryResult.scrollIntoView({ block: "nearest" });
 }
 
-async function downloadAttachment(url, name, button) {
+async function downloadAttachment(url, name, button, req?: string) {
   button.disabled = true;
   setLoading(button, true);
   const action = button.querySelector(".file-action");
@@ -1300,7 +1305,7 @@ async function downloadAttachment(url, name, button) {
     const response = await fetch("/api/attachments/download", {
       method: "POST",
       headers,
-      body: JSON.stringify({ url }),
+      body: JSON.stringify({ url, req }),
     });
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
@@ -1577,7 +1582,7 @@ elements.credentialsForm.addEventListener("submit", async (event) => {
     password.value = "";
     submit.disabled = false;
     setLoading(submit, false);
-    submit.textContent = "Renovar acceso";
+    submit.textContent = "Guardar sesión";
   }
 });
 
@@ -1721,7 +1726,8 @@ elements.queryForm.addEventListener("submit", (event) => {
 for (const container of [elements.queryResult, elements.detailsContent]) {
   container.addEventListener("click", (event) => {
     const button = event.target.closest("[data-download-url]");
-    if (button) downloadAttachment(button.dataset.downloadUrl, button.dataset.downloadName, button);
+    if (button) downloadAttachment(button.dataset.downloadUrl, button.dataset.downloadName, button,
+      container === elements.queryResult ? queryResultReq : elements.detailsDialog.dataset.req);
     const copy = event.target.closest("[data-copy]");
     if (copy) copyReq(copy.dataset.copy);
   });
