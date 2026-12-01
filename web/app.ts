@@ -2332,6 +2332,293 @@ elements.outsideHours.addEventListener("click", async () => {
   }
 });
 
+// --- Backups: manual and automatic copies, Google Drive link and guided restore. ---
+const backupFrequencies: [number, string][] = [[1, "Cada hora"], [6, "Cada 6 horas"], [12, "Cada 12 horas"],
+  [24, "Una vez al día"], [48, "Cada 2 días"], [168, "Una vez por semana"], [720, "Cada 30 días"]];
+const backupKinds = { manual: "Manual", scheduled: "Automática", preventive: "Preventiva", imported: "Importada" };
+const backupStates = { ok: "✓ Correcta", partial: "⚠ Solo local", error: "✕ Con error" };
+const driveStates = { ok: "Drive: subida correcta", error: "Drive: no se pudo subir", off: "" };
+const backupDialog = document.querySelector("#backup-dialog");
+const backupRestoreDialog = document.querySelector("#backup-restore-dialog");
+type BackupStatusPayload = any;
+let backupData: BackupStatusPayload = null;
+let backupTimer: number | null = null;
+let restoringBackup: string | null = null;
+
+function backupMessage(text, isError = false) {
+  const element = document.querySelector("#backup-message");
+  element.textContent = text;
+  element.className = isError ? "backup-message error" : "backup-message";
+}
+
+function backupSize(bytes) {
+  return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function renderBackups() {
+  const data = backupData;
+  if (!data) return;
+  document.querySelector("#backup-last").textContent = data.lastSuccess
+    ? `Última copia exitosa: ${formatDate(data.lastSuccess.createdAt)}`
+    : "Todavía no hay una copia exitosa.";
+  document.querySelector("#backup-next").textContent = data.settings.schedule.enabled && data.nextDue
+    ? `Próxima copia automática: ${Date.parse(data.nextDue) <= Date.now() ? "en unos minutos" : formatDate(data.nextDue)}`
+    : "Las copias automáticas están desactivadas.";
+  const auto = document.querySelector("#backup-auto");
+  const hours = document.querySelector("#backup-hours");
+  const frequencies = backupFrequencies.some(([value]) => value === data.settings.schedule.everyHours)
+    ? backupFrequencies : [...backupFrequencies, [data.settings.schedule.everyHours, `Cada ${data.settings.schedule.everyHours} horas`]];
+  if (document.activeElement !== hours && document.activeElement !== auto) {
+    hours.replaceChildren(...frequencies.map(([value, label]) => new Option(label, String(value))));
+    hours.value = String(data.settings.schedule.everyHours);
+    auto.checked = data.settings.schedule.enabled;
+    document.querySelector("#backup-keep").value = String(data.settings.retention.keep);
+  }
+  document.querySelector("#backup-key-note").textContent = data.key.acknowledged
+    ? "Las copias están cifradas con una clave guardada en este servidor. Necesitás esta clave para abrirlas en otro."
+    : "⚠ Guardá esta clave fuera de este servidor. Sin ella no se puede abrir ninguna copia si el servidor se pierde.";
+  const driveText = document.querySelector("#drive-status");
+  const link = data.drive.link;
+  driveText.textContent = data.drive.connected ? "Conectado: cada copia también se sube a tu Drive."
+    : link.status === "error" ? `No se pudo conectar: ${link.message}` : link.status === "waiting" ? "Esperando tu autorización en Google…" : "No conectado";
+  document.querySelector("#drive-connect").hidden = data.drive.connected;
+  document.querySelector("#drive-disconnect").hidden = !data.drive.connected;
+  const clientId = document.querySelector("#drive-client-id");
+  const secret = document.querySelector("#drive-client-secret");
+  if (document.activeElement !== clientId && !clientId.value) clientId.value = data.drive.clientId;
+  secret.placeholder = data.drive.secretSaved ? "Guardado (dejalo vacío para conservarlo)" : "";
+  secret.required = !data.drive.secretSaved;
+  const code = document.querySelector("#drive-code");
+  code.hidden = link.status !== "waiting";
+  if (link.status === "waiting") {
+    document.querySelector("#drive-code-value").textContent = link.userCode;
+    document.querySelector("#drive-code-link").href = link.verificationUrl;
+  }
+  const rows = data.history.map((entry) => {
+    const row = document.createElement("li");
+    row.dataset.backupId = entry.id;
+    row.className = `backup-row ${entry.status}`;
+    const title = document.createElement("div");
+    title.className = "backup-row-title";
+    const date = document.createElement("strong");
+    date.textContent = formatDate(entry.createdAt);
+    const meta = document.createElement("span");
+    meta.className = "backup-row-meta";
+    meta.textContent = [backupKinds[entry.kind], backupStates[entry.status], entry.bytes ? backupSize(entry.bytes) : "",
+      driveStates[entry.remote]].filter(Boolean).join(" · ");
+    title.append(date, meta);
+    row.append(title);
+    if (entry.error) {
+      const error = document.createElement("small");
+      error.className = "backup-row-error";
+      error.textContent = entry.error;
+      row.append(error);
+    }
+    if (entry.downloadable) {
+      const actions = document.createElement("div");
+      actions.className = "backup-row-actions";
+      const download = document.createElement("a");
+      download.className = "button-link";
+      download.href = `/api/backups/${entry.id}/download`;
+      download.textContent = "Descargar";
+      download.setAttribute("aria-label", `Descargar la copia del ${formatDate(entry.createdAt)}`);
+      const restore = document.createElement("button");
+      restore.type = "button";
+      restore.className = "secondary";
+      restore.dataset.restore = entry.id;
+      restore.textContent = "Restaurar";
+      restore.setAttribute("aria-label", `Restaurar la copia del ${formatDate(entry.createdAt)}`);
+      actions.append(download, restore);
+      row.append(actions);
+    }
+    return row;
+  });
+  if (!rows.length) {
+    const empty = document.createElement("li");
+    empty.className = "backup-empty";
+    empty.textContent = "Sin copias todavía";
+    rows.push(empty);
+  }
+  document.querySelector("#backup-history").replaceChildren(...rows);
+  const waiting = link.status === "waiting";
+  if (waiting && backupTimer === null) backupTimer = window.setInterval(() => { void loadBackups(); }, 3000);
+  if (!waiting && backupTimer !== null) { window.clearInterval(backupTimer); backupTimer = null; }
+}
+
+async function loadBackups() {
+  try {
+    backupData = await api<BackupStatusPayload>("/api/backups");
+    renderBackups();
+  } catch (error) {
+    backupMessage(errorMessage(error), true);
+  }
+}
+
+async function backupAction(button, task: () => Promise<BackupStatusPayload | void | null>) {
+  if (button.getAttribute("aria-busy") === "true") return;
+  setLoading(button, true);
+  button.disabled = true;
+  try {
+    const data = await task();
+    if (data?.history) { backupData = data; renderBackups(); }
+    return data;
+  } catch (error) {
+    backupMessage(errorMessage(error), true);
+    await loadBackups();
+  } finally {
+    setLoading(button, false);
+    button.disabled = false;
+  }
+}
+
+backupDialog.addEventListener("toggle", (event) => {
+  if (event.newState === "open") { backupMessage(""); void loadBackups(); }
+});
+backupDialog.addEventListener("close", () => {
+  if (backupTimer !== null) { window.clearInterval(backupTimer); backupTimer = null; }
+  document.querySelector("#backup-key-box").hidden = true;
+  document.querySelector("#backup-key-value").textContent = "";
+  document.querySelector("#backup-key-reveal").setAttribute("aria-expanded", "false");
+});
+
+document.querySelector("#backup-run").addEventListener("click", (event) => {
+  const button = event.currentTarget;
+  void backupAction(button, async () => {
+    backupMessage("");
+    const data = await api<BackupStatusPayload>("/api/backups/run", { method: "POST" });
+    backupMessage("Copia creada correctamente.");
+    return data;
+  });
+});
+
+document.querySelector("#backup-settings-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const submit = event.currentTarget.querySelector('button[type="submit"]');
+  void backupAction(submit, async () => {
+    const data = await api<BackupStatusPayload>("/api/backups/settings", { method: "PUT", body: JSON.stringify({
+      schedule: { enabled: document.querySelector("#backup-auto").checked, everyHours: Number(document.querySelector("#backup-hours").value) },
+      retention: { keep: Number(document.querySelector("#backup-keep").value) },
+    }) });
+    backupMessage("Configuración guardada.");
+    return data;
+  });
+});
+
+document.querySelector("#backup-key-reveal").addEventListener("click", (event) => {
+  const button = event.currentTarget;
+  const box = document.querySelector("#backup-key-box");
+  if (!box.hidden) {
+    box.hidden = true;
+    document.querySelector("#backup-key-value").textContent = "";
+    button.setAttribute("aria-expanded", "false");
+    button.textContent = "Mostrar clave";
+    return;
+  }
+  void backupAction(button, async () => {
+    const { key } = await api<{ key: string }>("/api/backups/key/reveal", { method: "POST" });
+    document.querySelector("#backup-key-value").textContent = key;
+    box.hidden = false;
+    button.setAttribute("aria-expanded", "true");
+    button.textContent = "Ocultar clave";
+    await loadBackups();
+  });
+});
+document.querySelector("#backup-key-ack").addEventListener("click", (event) => {
+  void backupAction(event.currentTarget, async () => {
+    const data = await api<BackupStatusPayload>("/api/backups/key/acknowledge", { method: "POST" });
+    document.querySelector("#backup-key-box").hidden = true;
+    document.querySelector("#backup-key-value").textContent = "";
+    document.querySelector("#backup-key-reveal").setAttribute("aria-expanded", "false");
+    document.querySelector("#backup-key-reveal").textContent = "Mostrar clave";
+    backupMessage("Gracias: la clave quedó marcada como guardada.");
+    return data;
+  });
+});
+
+async function saveDriveClient() {
+  return api<BackupStatusPayload>("/api/backups/drive-client", { method: "PUT", body: JSON.stringify({
+    clientId: document.querySelector("#drive-client-id").value,
+    clientSecret: document.querySelector("#drive-client-secret").value,
+  }) });
+}
+document.querySelector("#drive-client-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  void backupAction(document.querySelector("#drive-save"), async () => {
+    const data = await saveDriveClient();
+    document.querySelector("#drive-client-secret").value = "";
+    backupMessage("Credenciales de Google guardadas.");
+    return data;
+  });
+});
+document.querySelector("#drive-connect").addEventListener("click", (event) => {
+  void backupAction(event.currentTarget, async () => {
+    if (!document.querySelector("#drive-client-form").reportValidity()) return null;
+    await saveDriveClient();
+    document.querySelector("#drive-client-secret").value = "";
+    return api<BackupStatusPayload>("/api/backups/drive/connect", { method: "POST" });
+  });
+});
+document.querySelector("#drive-disconnect").addEventListener("click", (event) => {
+  void backupAction(event.currentTarget, async () => {
+    const data = await api<BackupStatusPayload>("/api/backups/drive/disconnect", { method: "POST" });
+    backupMessage("Google Drive desconectado. Las copias existentes en Drive no se borran.");
+    return data;
+  });
+});
+
+document.querySelector("#backup-import-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const file = document.querySelector("#backup-file").files?.[0];
+  if (!file) return;
+  void backupAction(event.currentTarget.querySelector("button"), async () => {
+    const response = await fetch("/api/backups/upload", { method: "POST", body: file,
+      headers: { "X-Backup-Key": document.querySelector("#backup-import-key").value } });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
+    document.querySelector("#backup-import-key").value = "";
+    document.querySelector("#backup-file").value = "";
+    backupMessage("Copia verificada y agregada al historial. Ya podés restaurarla.");
+    return body;
+  });
+});
+
+document.querySelector("#backup-history").addEventListener("click", (event) => {
+  const id = event.target.closest?.("[data-restore]")?.dataset.restore;
+  const entry = backupData?.history.find((candidate) => candidate.id === id);
+  if (!entry) return;
+  restoringBackup = entry.id;
+  document.querySelector("#backup-restore-summary").textContent =
+    `Copia ${backupKinds[entry.kind].toLowerCase()} del ${formatDate(entry.createdAt)}.`;
+  document.querySelector("#backup-restore-key").value = "";
+  document.querySelector("#backup-restore-error").textContent = "";
+  backupRestoreDialog.showModal();
+});
+document.querySelector("#backup-restore-cancel").addEventListener("click", () => backupRestoreDialog.close());
+document.querySelector("#backup-restore-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = document.querySelector("#backup-restore-confirm");
+  if (!restoringBackup || button.getAttribute("aria-busy") === "true") return;
+  setLoading(button, true);
+  button.disabled = true;
+  try {
+    const data = await api<BackupStatusPayload>(`/api/backups/${restoringBackup}/restore`, { method: "POST", body: JSON.stringify({
+      confirm: true, key: document.querySelector("#backup-restore-key").value || undefined,
+    }) });
+    backupData = data;
+    renderBackups();
+    backupRestoreDialog.close();
+    backupMessage(data.preventive
+      ? `Restauración completa. La copia preventiva del ${formatDate(data.preventive.createdAt)} permite deshacerla.`
+      : "Restauración completa.");
+    await loadDashboard(true);
+  } catch (error) {
+    document.querySelector("#backup-restore-error").textContent = errorMessage(error);
+  } finally {
+    setLoading(button, false);
+    button.disabled = false;
+  }
+});
+
 async function start() {
   viewPrefs = loadViewPrefs();
   applyViewLayout();

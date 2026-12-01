@@ -172,6 +172,11 @@
           <button id="settings-view-button" class="secondary" type="button" commandfor="view-dialog" command="show-modal">Personalizar vista</button>
         </section>
         <section class="command-section">
+          <h3>Copias de seguridad</h3>
+          <p>Protegé la lista de REQ, los resultados, la configuración y las sesiones del portal con una copia cifrada.</p>
+          <button id="settings-backup-button" class="secondary" type="button" commandfor="backup-dialog" command="show-modal">Copias de seguridad</button>
+        </section>
+        <section class="command-section">
           <h3>Frecuencia automática</h3>
           <p>El intervalo se aplica al monitor automático sin iniciar una revisión inmediata. Usa 0 para pausarlo.</p>
           <form id="interval-form">
@@ -393,6 +398,101 @@ usuario de red:   46075453</pre>
         <button id="view-reset" class="secondary" type="button">Restablecer valores predeterminados</button>
       </div>
       <p id="view-status" class="sr-only" role="status"></p>
+    </dialog>
+
+    <dialog closedby="any" id="backup-dialog" class="workspace-dialog command-panel" aria-labelledby="backup-title">
+      <header class="details-dialog-header">
+        <h2 id="backup-title">Copias de seguridad</h2>
+        <button class="secondary" type="button" commandfor="backup-dialog" command="close">Cerrar</button>
+      </header>
+      <section class="command-section" aria-labelledby="backup-now-title">
+        <h3 id="backup-now-title">Estado</h3>
+        <p id="backup-last">Cargando…</p>
+        <p id="backup-next" class="backup-note"></p>
+        <div class="dialog-actions backup-start"><button id="backup-run" class="primary" type="button">Crear copia ahora</button></div>
+      </section>
+      <section class="command-section" aria-labelledby="backup-auto-title">
+        <h3 id="backup-auto-title">Copias automáticas</h3>
+        <form id="backup-settings-form" class="backup-form">
+          <label class="check-row"><input id="backup-auto" type="checkbox"> Crear copias automáticamente</label>
+          <label for="backup-hours">Frecuencia</label>
+          <select id="backup-hours"></select>
+          <label for="backup-keep">Copias que se conservan</label>
+          <input id="backup-keep" type="number" min="1" max="100" step="1" required>
+          <p class="backup-note">Las más antiguas se eliminan solas. Antes de restaurar se guardan hasta 3 copias preventivas aparte.</p>
+          <div class="dialog-actions"><button class="primary" type="submit">Guardar</button></div>
+        </form>
+      </section>
+      <section class="command-section" aria-labelledby="backup-key-title">
+        <h3 id="backup-key-title">Clave de recuperación</h3>
+        <p id="backup-key-note">Las copias están cifradas. Sin esta clave no se puede abrir ninguna: guardala fuera de este servidor.</p>
+        <div class="dialog-actions backup-key-actions">
+          <button id="backup-key-reveal" class="secondary" type="button" aria-expanded="false" aria-controls="backup-key-box">Mostrar clave</button>
+        </div>
+        <div id="backup-key-box" hidden>
+          <code id="backup-key-value"></code>
+          <button id="backup-key-ack" class="secondary" type="button">Ya la guardé</button>
+        </div>
+      </section>
+      <section class="command-section" aria-labelledby="backup-drive-title">
+        <h3 id="backup-drive-title">Google Drive <span class="backup-optional">(opcional)</span></h3>
+        <p id="drive-status" role="status">No conectado</p>
+        <details class="backup-help">
+          <summary>Cómo obtener el ID y el secreto</summary>
+          <ol>
+            <li>En <strong>console.cloud.google.com</strong> creá un proyecto y activá <strong>Google Drive API</strong>.</li>
+            <li>En <strong>Pantalla de consentimiento de OAuth</strong> elegí «Externo» y <strong>publicala en producción</strong>; en modo de prueba el acceso vence a los 7 días.</li>
+            <li>En <strong>Credenciales</strong> creá un <strong>ID de cliente de OAuth</strong> de tipo «TV y dispositivos de entrada limitada».</li>
+            <li>Pegá abajo el ID y el secreto, y pulsá «Conectar». La aplicación solo verá la carpeta que ella misma crea.</li>
+          </ol>
+        </details>
+        <form id="drive-client-form" class="backup-form" autocomplete="off">
+          <label for="drive-client-id">ID de cliente</label>
+          <input id="drive-client-id" maxlength="200" spellcheck="false" autocomplete="off" required>
+          <label for="drive-client-secret">Secreto del cliente</label>
+          <input id="drive-client-secret" type="password" maxlength="200" spellcheck="false" autocomplete="off">
+          <div class="dialog-actions">
+            <button id="drive-save" class="secondary" type="submit">Guardar</button>
+            <button id="drive-connect" class="primary" type="button">Conectar</button>
+            <button id="drive-disconnect" class="secondary" type="button" hidden>Desconectar</button>
+          </div>
+        </form>
+        <div id="drive-code" class="backup-code" hidden role="status">
+          <p>Abrí <a id="drive-code-link" target="_blank" rel="noopener noreferrer">la página de Google</a> e ingresá este código:</p>
+          <code id="drive-code-value"></code>
+        </div>
+      </section>
+      <section class="command-section" aria-labelledby="backup-history-title">
+        <h3 id="backup-history-title">Historial</h3>
+        <ol id="backup-history" class="backup-history"></ol>
+      </section>
+      <section class="command-section" aria-labelledby="backup-import-title">
+        <h3 id="backup-import-title">Usar un archivo de copia</h3>
+        <p>Para recuperar un servidor nuevo, subí el archivo descargado y escribí su clave. Se verifica antes de agregarlo al historial.</p>
+        <form id="backup-import-form" class="backup-form">
+          <label for="backup-file">Archivo (.rmbk)</label>
+          <input id="backup-file" type="file" accept=".rmbk" required>
+          <label for="backup-import-key">Clave de recuperación</label>
+          <input id="backup-import-key" type="password" autocomplete="off" spellcheck="false" required>
+          <div class="dialog-actions"><button class="secondary" type="submit">Verificar y agregar</button></div>
+        </form>
+      </section>
+      <p id="backup-message" class="backup-message" role="status"></p>
+    </dialog>
+
+    <dialog closedby="any" id="backup-restore-dialog" aria-labelledby="backup-restore-title">
+      <form id="backup-restore-form" method="dialog">
+        <h2 id="backup-restore-title">Restaurar copia</h2>
+        <p id="backup-restore-summary"></p>
+        <p>Reemplaza la lista de REQ, los resultados, la configuración y las sesiones actuales. Antes se guarda una copia preventiva para poder deshacerlo.</p>
+        <label for="backup-restore-key">Clave (solo si la copia es de otro servidor)</label>
+        <input id="backup-restore-key" type="password" autocomplete="off" spellcheck="false">
+        <p id="backup-restore-error" class="backup-message" role="alert"></p>
+        <div class="dialog-actions">
+          <button id="backup-restore-cancel" class="secondary" type="button">Cancelar</button>
+          <button id="backup-restore-confirm" class="primary" type="submit">Restaurar</button>
+        </div>
+      </form>
     </dialog>
 
     <dialog closedby="any" id="portal-account-editor" aria-labelledby="portal-account-editor-title">

@@ -96,7 +96,7 @@ export function createBackupApi(deps: BackupApiDependencies) {
     }
     if (method === "POST" && pathname === "/api/backups/run") {
       const entry = await service.run("manual");
-      return json(response, entry.status === "error" ? 500 : 200, { entry, ...statusPayload(deps) });
+      return json(response, entry.status === "error" ? 500 : 200, { error: entry.error, entry, ...statusPayload(deps) });
     }
     if (method === "POST" && pathname === "/api/backups/key/reveal") return json(response, 200, { key: service.key() });
     if (method === "POST" && pathname === "/api/backups/key/acknowledge") {

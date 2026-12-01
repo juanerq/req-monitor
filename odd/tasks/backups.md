@@ -18,12 +18,12 @@ Branch: feat/backups (from feat/multiple-portal-accounts). Delivery: ask-on-risk
 - S13: Destination chosen by the user: Google Drive ("Mejor por drive ya que no tengo mas servidores"); no email, no OneDrive; no new dependencies.
 
 ## Tasks
-- T1 (S1,S6,S9,S10,S12) core: archive, AES-256-GCM, manifest, validation, restore — inline — pending
-- T2 (S2,S3,S4,S7,S8) history, retention, scheduler, preventive backup — inline — pending
-- T3 (S1-S6,S8) API endpoints and download/upload — inline — pending
-- T4 (S11) UI dialog — inline — pending
-- T5 (S13) Google Drive destination (device flow, upload, retention) — inline — pending
-- T6 (S12) total-loss end-to-end test, README — inline — pending
+- T1 (S1,S6,S9,S10,S12) core: archive, AES-256-GCM, manifest, validation, restore — inline — done
+- T2 (S2,S3,S4,S7,S8) history, retention, scheduler, preventive backup — inline — done
+- T3 (S1-S6,S8) API endpoints and download/upload — inline — done
+- T4 (S11) UI dialog — inline — done
+- T5 (S13) Google Drive destination (device flow, upload, retention) — inline — done
+- T6 (S12) total-loss end-to-end test, README — inline — done
 
 ## Log
 - L1 (2026-12-01): Necesito implementar un sistema de respaldo de información para la aplicación de gestión de recursos de My Assistant. [...] Crea un apartado llamado Copias de seguridad dentro de la configuración de la aplicación. [...] Divide la implementación en tareas pequeñas y realiza pruebas que permitan comprobar que la información puede recuperarse correctamente, incluso si se pierde por completo el almacenamiento original de la aplicación.

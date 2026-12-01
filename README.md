@@ -242,6 +242,26 @@ curl -X POST http://127.0.0.1:8787/api/reqs/query \
   -d '{"req":"REQ000007780445"}'
 ```
 
+## Copias de seguridad
+
+Desde **Configuración → Copias de seguridad** se crean, programan y restauran copias cifradas. No requieren servicios adicionales ni dependencias nuevas.
+
+**Qué incluye una copia:** la lista de REQ (`reqs.txt`), `settings.json` (incluye los destinos de Teams), los resultados y el estado del monitor en `artifacts/` (sin `monitor.log` ni el progreso) y todo el directorio de sesiones del portal (`playwright/.auth`, con las cuentas agregadas y sus preferencias). Las preferencias de vista del navegador no forman parte de la copia.
+
+**Seguridad:** el archivo `.rmbk` se comprime y se cifra con AES-256-GCM; la clave se deriva con scrypt de la **clave de recuperación**, que se genera la primera vez (`backups/config.json`, modo `0600`). Nada sensible sale ni se guarda sin cifrar. **Guardá la clave fuera del servidor**: si se pierde el servidor y la clave, ninguna copia puede abrirse. Las credenciales de Google Drive viven en `backups/config.json` y nunca se incluyen dentro de las copias.
+
+**Dónde se guardan:** en `backups/` junto a `reqs.txt` (`runtime/backups`, dentro del volumen ya persistente) o en la ruta de `BACKUP_DIR`. Cada copia se puede descargar desde el historial. Si configurás Google Drive, también se sube a una carpeta propia de tu Drive.
+
+**Automáticas y retención:** activá las copias automáticas y elegí la frecuencia (1 a 720 horas). Se conservan las últimas N copias (por defecto 7) en el servidor y en Drive; las preventivas se limitan a 3 aparte. Un intento automático fallido se reintenta a la hora. El historial muestra fecha, tipo, estado (correcta, solo local o con error), tamaño y estado de Drive.
+
+**Google Drive (opcional):** en Google Cloud creá un proyecto, activá *Google Drive API*, configurá la pantalla de consentimiento y **publicala en producción** (en modo de prueba el acceso vence a los 7 días), y creá un *ID de cliente de OAuth* de tipo «TV y dispositivos de entrada limitada». Pegá el ID y el secreto en el diálogo y pulsá **Conectar**: se muestra un código para autorizar en la página de Google. Se usa solo el permiso `drive.file`, así que la aplicación únicamente ve la carpeta y los archivos que ella crea.
+
+**Restaurar:** elegí **Restaurar** en una copia del historial, o subí un archivo `.rmbk` con su clave (por ejemplo en un servidor nuevo, donde también hay que subir primero el archivo). Antes de tocar nada se descifra y se valida la integridad (SHA-256 por archivo) y la compatibilidad de versión; una copia de un formato más nuevo se rechaza. Después se crea una copia preventiva y se reemplazan los datos; si algo falla, se vuelve automáticamente al estado anterior. La restauración no corre mientras hay una consulta o revisión en curso.
+
+**Futuras versiones:** cada copia declara su `formatVersion`; las versiones anteriores se actualizan mediante migraciones al abrirlas.
+
+API local (solo desde el tablero): `GET /api/backups`, `PUT /api/backups/settings`, `POST /api/backups/run`, `GET /api/backups/:id/download`, `POST /api/backups/upload` (cabecera `X-Backup-Key`), `POST /api/backups/:id/inspect` y `POST /api/backups/:id/restore` (`{"confirm": true}`).
+
 ## Compilación del frontend
 
 Después de instalar las dependencias con `pnpm install`, ejecuta `pnpm typecheck` y `pnpm build` antes de iniciar la API local. Vite compila `web/app.ts` en `dist/app.js`; la API conserva la ruta `/app.js` y el HTML existente. `pnpm test` compila el frontend y ejecuta las pruebas. Docker Compose compila el frontend dentro de la imagen.
