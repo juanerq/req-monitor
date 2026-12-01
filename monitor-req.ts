@@ -483,6 +483,7 @@ export function buildTeamsPayload(
       : "⚠ Acción requerida";
   const facts: { title: string; value: string }[] = [];
   const paragraphs: string[] = [];
+  const links: string[] = [];
   const headings = /^(Título|Proyecto|Microservicios?|Estado del portal|Resultado del cierre|Operaciones|Última respuesta de Operaciones|Fecha|Plazo indicado):\s*(.+)$/;
   for (const section of details.join("\n").split(/\n(?=Comentario:|Adjuntos:|Abrir REQ:)/)) {
     if (section.startsWith("Abrir REQ:")) continue;
@@ -491,7 +492,17 @@ export function buildTeamsPayload(
       continue;
     }
     const leftover: string[] = [];
+    let readingLinks = false;
     for (const line of section.split("\n")) {
+      if (/^Pull Requests?:$/.test(line)) {
+        readingLinks = true;
+        continue;
+      }
+      if (readingLinks && /^- https?:\/\//.test(line)) {
+        links.push(line);
+        continue;
+      }
+      readingLinks = false;
       const match = line.match(headings);
       if (match) facts.push({ title: match[1], value: match[2] });
       else if (line.trim()) leftover.push(line);
@@ -540,7 +551,12 @@ export function buildTeamsPayload(
               wrap: true,
               spacing: "Medium",
             }] : []),
-            ...paragraphs.map((text) => text.startsWith("Comentario:") ? {
+            ...(links.length ? [
+              { type: "TextBlock", text: links.length === 1 ? "Pull Request" : "Pull Requests",
+                weight: "Bolder", spacing: "Medium", separator: true },
+              { type: "TextBlock", text: links.join("\n"), wrap: true },
+            ] : []),
+            ...paragraphs.flatMap<Record<string, unknown>>((text) => text.startsWith("Comentario:") ? [{
               type: "Container", style: "emphasis", spacing: "Medium", separator: true,
               items: [
                 { type: "TextBlock", text: "Mensaje de Operaciones", weight: "Bolder", size: "Small" },
@@ -551,7 +567,10 @@ export function buildTeamsPayload(
                   spacing: "Medium",
                 },
               ],
-            } : { type: "TextBlock", text, wrap: true, spacing: "Medium", separator: true }),
+            }] : text.startsWith("Adjuntos:") ? [
+              { type: "TextBlock", text: "Adjuntos", weight: "Bolder", spacing: "Medium", separator: true },
+              { type: "TextBlock", text: text.slice("Adjuntos:".length).trim(), wrap: true },
+            ] : [{ type: "TextBlock", text, wrap: true, spacing: "Medium", separator: true }]),
             {
               type: "TextBlock",
               text: "MiAsistencia360 · Monitor automático de REQ",

@@ -343,6 +343,23 @@ test("Teams cards add paragraph spacing between the lines of an Operations comme
   });
 });
 
+test("Teams cards group pull request links and attachments without absorbing later facts", () => {
+  const portal = "https://portal.example/req123";
+  const pullRequest = "https://git.example/pullrequest/1";
+  const payload = buildTeamsPayload(
+    `REQ pendiente de respuesta: REQ123\nPull Request:\n- ${pullRequest}\nEstado del portal: Open\n\nComentario:\nCheck the change\n\nAdjuntos:\n- example.txt\n\nAbrir REQ: ${portal}`,
+    portal, [pullRequest],
+  ) as { attachments: { content: { body: { text?: string; facts?: { title: string; value: string }[] }[];
+    actions: { url: string }[] } }[] };
+  const { body, actions } = payload.attachments[0].content;
+  assert.deepEqual(body.find((item) => item.facts)?.facts, [{ title: "Estado del portal", value: "Open" }]);
+  for (const text of ["Pull Request", `- ${pullRequest}`, "Adjuntos", "- example.txt"]) {
+    assert.ok(body.some((item) => item.text === text));
+  }
+  assert.deepEqual(actions.map((action) => action.url), [portal, pullRequest]);
+  assert.ok(!body.some((item) => item.text?.includes("Abrir REQ:")));
+});
+
 test("finalized Teams cards show a distinct outcome without treating unknown as successful", async () => {
   const sent: string[] = [];
   const final = { ...result, status: "Finalizado", conversationStatus: "Finalizada" as const,
