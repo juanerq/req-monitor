@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
-import { mergeReqResults } from "../monitor-req.ts";
+import { mergeReqResults, retainLastValid } from "../monitor-req.ts";
 import { eligibleReqs, lockedReqs } from "../finalized-req-lock.ts";
 
 test("manual locks exclude active and unreviewed REQs from scheduled monitoring", () => {
@@ -191,4 +191,18 @@ test("invalid manual selections never start the monitor or mutate saved data", a
     }
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("a failed query keeps the last valid data and records the refresh error", () => {
+  const existing = [{ req: "REQ1", title: "Good", checkedAt: "t1" }, { req: "REQ2", error: "old failure" }];
+  const next = [
+    { req: "REQ1", error: "Timeout 30000ms exceeded", checkedAt: "t2" },
+    { req: "REQ2", error: "new failure", checkedAt: "t2" },
+    { req: "REQ3", title: "Fresh", checkedAt: "t2" },
+  ];
+  assert.deepEqual(retainLastValid(existing, next), [
+    { req: "REQ1", title: "Good", checkedAt: "t1", refreshError: { message: "Timeout 30000ms exceeded", at: "t2" } },
+    { req: "REQ2", error: "new failure", checkedAt: "t2" },
+    { req: "REQ3", title: "Fresh", checkedAt: "t2" },
+  ]);
 });

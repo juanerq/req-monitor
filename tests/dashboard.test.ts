@@ -332,8 +332,9 @@ test("table leads with the Operations reply and marks confirmed timed deadlines 
 
 test("Acceso displays only an unverified username label and local session availability", () => {
   const html = fs.readFileSync("web/index.html", "utf8");
-  assert.match(html, /id="auth-status"/);
-  assert.match(html, /id="credentials-session-status"/);
+  assert.doesNotMatch(html, /id="auth-status"|id="credentials-session-status"|Se guardaron estas sesiones/);
+  assert.match(html, /<h2 id="portal-accounts-title">Cuentas<\/h2>/);
+  assert.doesNotMatch(html, /id="portal-accounts-close"/);
   function element() {
     return {
       textContent: "", value: "", children: [] as { textContent: string }[],
@@ -352,20 +353,18 @@ test("Acceso displays only an unverified username label and local session availa
   vm.runInContext(`${script}\nthis.renderAuthStatusForTest = renderAuthStatus;`, context);
   const render = (context as { renderAuthStatusForTest: (auth: object) => void }).renderAuthStatusForTest;
   render({ username: "<unverified>", localSessionAvailable: true, password: "synthetic-secret" });
-  assert.match(fields.get("#auth-status")?.textContent ?? "", /1 sesión guardada/i);
   assert.equal(fields.get("#portal-account-list")?.children.length, 1);
   assert.doesNotMatch([...fields.values()].map((field) => field.textContent).join(" "), /synthetic-secret/);
   render({ username: "entered.user", accounts: ["entered.user", "second.user"], localSessionAvailable: true });
-  assert.match(fields.get("#auth-status")?.textContent ?? "", /2 sesiones guardadas/i);
   assert.equal(fields.get("#portal-account-list")?.children.length, 2);
   render({ username: null, localSessionAvailable: false });
-  assert.match(fields.get("#auth-status")?.textContent ?? "", /sin sesiones guardadas/i);
-  assert.equal(fields.get("#portal-account-list")?.children.length, 0);
+  assert.equal(fields.get("#portal-account-list")?.children.length, 1, "an empty list shows a single placeholder row");
 });
 
 test("manual REQ query opens Acceso for authentication errors without showing CLI commands", async () => {
   const button = { disabled: false, textContent: "Consultar REQ" };
-  const dialog = { open: false, shows: 0, showModal() { this.open = true; this.shows++; } };
+  const dialog = { open: false, shows: 0, matches(selector: string) { return selector === ":popover-open" && this.open; },
+    showPopover() { this.open = true; this.shows++; } };
   const messages: string[] = [];
   let answer: { results?: object[]; error?: string; ok: boolean } = { ok: true };
   const document = { querySelector: (selector: string) => ({
@@ -418,7 +417,8 @@ test("manual REQ query opens Acceso for authentication errors without showing CL
 });
 
 test("completed monitor authentication failure opens Acceso once per run", () => {
-  const dialog = { open: false, shows: 0, showModal() { this.open = true; this.shows++; } };
+  const dialog = { open: false, shows: 0, matches(selector: string) { return selector === ":popover-open" && this.open; },
+    showPopover() { this.open = true; this.shows++; } };
   const document = { querySelector: (selector: string) => selector === "#credentials-dialog" ? dialog :
     selector === "#credentials-username" ? { focus() {} } : { setAttribute() {} } };
   const messages: string[] = [];
@@ -508,7 +508,7 @@ test("manual selection starts empty, survives refresh and never selects unconfig
   grid.select("REQ102");
   assert.deepEqual([...ui.selectedReqsForTest()], ["REQ102"]);
   assert.equal(run.disabled, false);
-  assert.equal(count.textContent, "1 REQ seleccionadas");
+  assert.equal(count.textContent, "1 seleccionada");
   ui.renderRowsForTest(["REQ101", "REQ102"], []);
   assert.deepEqual([...ui.selectedReqsForTest()], ["REQ102"]);
   ui.setDashboardForTest(["REQ101"]);
@@ -556,6 +556,69 @@ test("header checkbox selects all eligible REQs across filters and pagination", 
   assert.deepEqual([...ui.selectedForTest()], ["REQ101", "REQ102", "REQ103"]);
 });
 
+test("each execution action owns its loading mark, blocks duplicates and clears it after an error", async () => {
+  const list = { innerHTML: "" };
+  const control = () => ({ disabled: true, textContent: "", title: "", hidden: false, attrs: {} as Record<string, string>,
+    setAttribute(name: string, value: string) { this.attrs[name] = value; } });
+  const [run, runAll, bar, count] = [control(), control(), control(), control()];
+  const grid = mockGrid(list);
+  const requests: string[] = [];
+  const document = { querySelector: (selector: string) => ({ "#req-grid": list, "#empty-state": { hidden: false }, "#run-button": run,
+    "#run-all-button": runAll, "#selection-bar": bar, "#selection-count": count } as Record<string, unknown>)[selector] ?? {} };
+  const context = vm.createContext({ document, URL, console, agGrid: grid.agGrid, requests });
+  const script = frontendSource().split('elements.credentialsButton.addEventListener')[0];
+  vm.runInContext(`${script}\nthis.renderRowsForTest = renderRows; this.stateForTest = state;
+    this.runAllForTest = runAllReqs; this.runSelectedForTest = runManualMonitor; this.selectedForTest = selectedReqs;
+    this.refreshForTest = updateRunSelection;
+    let release; let fail = false;
+    api = (url, options) => { requests.push(options.body); return fail ? Promise.reject(new Error("boom")) : new Promise((resolve) => { release = resolve; }); };
+    this.releaseForTest = () => release(); this.failNextForTest = () => { fail = true; };
+    loadDashboard = async () => {}; toast = () => {};`, context);
+  const ui = context as unknown as { renderRowsForTest: (reqs: string[], results: object[]) => void;
+    stateForTest: { dashboard: object; runKind: string | null }; refreshForTest: () => void;
+    runAllForTest: () => Promise<void>; runSelectedForTest: (reqs: string[]) => Promise<void>;
+    selectedForTest: () => string[]; releaseForTest: () => void; failNextForTest: () => void };
+  ui.stateForTest.dashboard = { reqs: ["REQ101", "REQ102", "REQ103"], lockedReqs: [], monitor: { activeTask: null }, schedule: { allowed: true } };
+  ui.renderRowsForTest(["REQ101", "REQ102", "REQ103"], []);
+  assert.equal(bar.hidden, true, "no contextual bar without a selection");
+  assert.equal(runAll.textContent, "Ejecutar todas (3)");
+  grid.select("REQ102", "REQ103");
+  assert.equal(bar.hidden, false);
+  assert.equal(count.textContent, "2 seleccionadas");
+
+  const selected = ui.runSelectedForTest(ui.selectedForTest());
+  assert.equal(run.attrs["aria-busy"], "true");
+  assert.equal(runAll.attrs["aria-busy"], "false", "run-all shows no loading while the selection runs");
+  assert.equal(runAll.disabled, true);
+  assert.equal(run.disabled, true);
+  await ui.runSelectedForTest(ui.selectedForTest());
+  await ui.runAllForTest();
+  assert.equal(requests.length, 1, "duplicate or simultaneous clicks must not start another run");
+  ui.releaseForTest();
+  await selected;
+  assert.equal(run.attrs["aria-busy"], "false");
+
+  const all = ui.runAllForTest();
+  assert.equal(runAll.attrs["aria-busy"], "true");
+  assert.equal(run.attrs["aria-busy"], "false", "the selection button shows no loading while run-all runs");
+  assert.equal(run.disabled, true);
+  ui.releaseForTest();
+  await all;
+  assert.deepEqual(JSON.parse(requests[1]), { reqs: ["REQ101", "REQ102", "REQ103"] });
+
+  ui.failNextForTest();
+  await ui.runAllForTest();
+  assert.equal(runAll.attrs["aria-busy"], "false", "an error must not leave a loading mark behind");
+  assert.equal(ui.stateForTest.runKind, null);
+  assert.equal(runAll.disabled, false);
+
+  ui.stateForTest.dashboard = { reqs: ["REQ101", "REQ102", "REQ103"], lockedReqs: [], monitor: { activeTask: "monitor", running: true }, schedule: { allowed: true } };
+  ui.refreshForTest();
+  assert.equal(run.attrs["aria-busy"], "false", "a run started elsewhere does not mark either button");
+  assert.equal(runAll.attrs["aria-busy"], "false");
+  assert.equal(runAll.disabled, true);
+});
+
 test("creation submission is the default sort and review remains selectable", () => {
   const list = { innerHTML: "" };
   const grid = mockGrid(list);
@@ -584,7 +647,7 @@ test("creation submission is the default sort and review remains selectable", ()
   assert.ok(list.innerHTML.indexOf("REQ103") < list.innerHTML.indexOf("REQ101"));
 });
 
-test("run-all selects every configured REQ and sends one manual batch without starting when blocked", async () => {
+test("run-all sends every eligible REQ without touching the selection and never starts when blocked", async () => {
   const list = { innerHTML: "" };
   const empty = { hidden: false };
   const run = { disabled: true };
@@ -616,7 +679,7 @@ test("run-all selects every configured REQ and sends one manual batch without st
   grid.api.setGridOption("quickFilterText", "REQ101");
   grid.select("REQ102");
   await ui.runAllForTest();
-  assert.deepEqual([...ui.selectedForTest()], ["REQ101", "REQ102", "REQ103"]);
+  assert.deepEqual([...ui.selectedForTest()], ["REQ102"], "run-all must not change the table selection");
   assert.equal(requests.length, 1);
   assert.equal(requests[0].url, "/api/monitor/run");
   assert.deepEqual(JSON.parse(requests[0].body), { reqs: ["REQ101", "REQ102", "REQ103"] });
@@ -953,17 +1016,35 @@ test("details show a query error only when the saved result has one", () => {
   assert.match(ui.cell.innerHTML, /<dt>Error de consulta<\/dt><dd>Request failed &lt;retry&gt;<\/dd>/);
 });
 
-test("dashboard and lookup replace stored Playwright timeout traces with a short message", () => {
+test("table and lookup show a short error while the technical trace stays behind a details control", () => {
   const ui = dashboardHarness();
   const error = 'locator.waitFor: Timeout 30000ms exceeded. Call log:\n - waiting for getByRole("textbox") to be visible';
-  const hint = /MiAsistencia360 no respondió a tiempo\. Vuelve a consultar la REQ\./;
   ui.render({ error });
   ui.toggle();
   ui.renderQuery({ error });
-  for (const surface of [ui.list, ui.cell, ui.query]) {
-    assert.match(surface.innerHTML, hint);
-    assert.doesNotMatch(surface.innerHTML, /locator\.waitFor|Call log|getByRole/);
+  assert.match(ui.list.innerHTML, />Tiempo de espera agotado</);
+  assert.doesNotMatch(ui.list.innerHTML, /locator\.waitFor|Call log|getByRole/);
+  for (const surface of [ui.cell, ui.query]) {
+    assert.match(surface.innerHTML, /Tiempo de espera agotado/);
+    assert.match(surface.innerHTML, /<summary>Ver detalle del error<\/summary>[\s\S]*<pre>locator\.waitFor: Timeout 30000ms/);
   }
+  ui.render({ error: "No existe sesión. Ejecuta: pnpm run auth" });
+  assert.match(ui.list.innerHTML, />Sesión vencida</);
+  ui.render({ error: "Error: Something broke\n    at run (check-req.ts:10)" });
+  assert.match(ui.list.innerHTML, />No se pudo consultar la REQ</);
+});
+
+test("a failed refresh keeps the last valid data, marks it stale and offers the error detail", () => {
+  const ui = dashboardHarness();
+  ui.render({ title: "Valid title", status: "Pendiente", microservices: ["ms-orders"],
+    refreshError: { message: "locator.waitFor: Timeout 30000ms exceeded.", at: "2026-12-01T15:00:00.000Z" } });
+  assert.match(ui.list.innerHTML, /ms-orders/);
+  assert.match(ui.list.innerHTML, /class="refresh-warning"[^>]*>[\s\S]*No se pudo actualizar · Tiempo de espera agotado/);
+  ui.toggle();
+  assert.match(ui.cell.innerHTML, /<dt>No se pudo actualizar<\/dt><dd>Tiempo de espera agotado<\/dd>/);
+  assert.match(ui.cell.innerHTML, /Se muestra la última información válida/);
+  assert.match(ui.cell.innerHTML, /<pre>locator\.waitFor: Timeout 30000ms exceeded\.<\/pre>/);
+  assert.match(ui.cell.innerHTML, /Valid title/);
 });
 
 test("details prioritize the signed Operations reviewer and fall back to the comment author", () => {

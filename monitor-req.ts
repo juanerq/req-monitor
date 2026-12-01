@@ -164,6 +164,31 @@ export function mergeReqResults<T extends { req: string }>(existing: T[], result
   return merged;
 }
 
+/**
+ * A failed query must not erase what the last good query found: the row keeps its previous
+ * data and records the failure separately. Rows with no earlier valid data keep their error.
+ */
+export function retainLastValid<T extends { req: string; error?: string; checkedAt?: string }>(
+  existing: T[], results: T[],
+): Array<T & { refreshError?: { message: string; at: string | null } }> {
+  const previous = new Map(existing.filter((item) => item && !item.error).map((item) => [item.req, item]));
+  return results.map((result) => {
+    const valid = previous.get(result.req);
+    if (!result.error || !valid) return result;
+    return { ...valid, refreshError: { message: result.error, at: result.checkedAt ?? null } };
+  });
+}
+
+function readSavedResults(file: string): ReqResult[] {
+  if (!fs.existsSync(file)) return [];
+  try {
+    const value: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
+    return Array.isArray(value) ? value.filter((item) => item && typeof item.req === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 function runReqCheck(options: Options): ReqResult[] {
   if (!options.reqs.length && !fs.existsSync(options.file)) {
     throw new Error(`No existe ${options.file}. Usa reqs.txt.example como referencia`);
@@ -194,8 +219,11 @@ function runReqCheck(options: Options): ReqResult[] {
     if (!Array.isArray(existing) || existing.some((result) => !result || typeof result.req !== "string")) {
       throw new Error("Resultados guardados inválidos; no se reemplazarán");
     }
-    const merged = mergeReqResults(existing, results);
+    const merged = mergeReqResults(existing, retainLastValid(existing, results));
     fs.writeFileSync(temporaryOutput, `${JSON.stringify(merged, null, 2)}\n`, "utf8");
+  } else if (Array.isArray(results)) {
+    const retained = retainLastValid(readSavedResults(options.output), results);
+    fs.writeFileSync(temporaryOutput, `${JSON.stringify(retained, null, 2)}\n`, "utf8");
   }
   fs.renameSync(temporaryOutput, options.output);
   if (result.status !== 0) {

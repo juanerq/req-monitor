@@ -24,6 +24,7 @@ type StoredResult = {
   detailUrl?: string | null;
   pullRequestUrls?: string[] | null;
   error?: string | null;
+  refreshError?: { message: string; at?: string | null } | null;
   activeDeadline?: { dueAt?: string | null } | null;
   statedDeadlineDate?: string | null;
   estimatedDeadlineDate?: string | null;
@@ -63,6 +64,8 @@ type DashboardState = {
   alertedMonitorRun: string | null;
   outsideHoursSaving: boolean;
   runRequestPending: boolean;
+  runKind: "all" | "selected" | null;
+  monitorUnavailable: boolean;
   queryPendingReq: string | null;
 };
 
@@ -71,6 +74,8 @@ const state: DashboardState = {
   accessPromptedRun: null, alertedMonitorRun: null,
   outsideHoursSaving: false,
   runRequestPending: false,
+  runKind: null,
+  monitorUnavailable: false,
   queryPendingReq: null,
 };
 let dashboardRequestSequence = 0;
@@ -87,6 +92,8 @@ const elements = {
   run: document.querySelector("#run-button"),
   runAll: document.querySelector("#run-all-button"),
   selectionCount: document.querySelector("#selection-count"),
+  selectionBar: document.querySelector("#selection-bar"),
+  clearSelection: document.querySelector("#clear-selection-button"),
   outsideHours: document.querySelector("#outside-hours-button"),
   intervalForm: document.querySelector("#interval-form"),
   intervalInput: document.querySelector("#interval-minutes"),
@@ -141,6 +148,11 @@ const actionIcons = {
   more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  warning: '<path d="M12 4 3 20h18L12 4Z"/><path d="M12 10v4m0 3h.01"/>',
+  pin: '<path d="M12 17v5M9 3h6l-1 6 3 3H7l3-3-1-6Z"/>',
+  eye: '<path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6Z"/><circle cx="12" cy="12" r="2.5"/>',
+  up: '<path d="m6 15 6-6 6 6"/>',
+  down: '<path d="m6 9 6 6 6-6"/>',
 };
 
 function actionIcon(name) {
@@ -338,9 +350,13 @@ function isAccessError(message) {
     /^(?:No existe sesión MiAsistencia360|Sesión MiAsistencia360 expirada); usa Acceso$/i.test(text);
 }
 
+function isPopoverOpen(element) {
+  try { return Boolean(element?.matches?.(":popover-open")); } catch { return false; }
+}
+
 function openCredentialsDialog() {
-  if (elements.credentialsDialog.open) return;
-  elements.credentialsDialog.showModal();
+  if (isPopoverOpen(elements.credentialsDialog)) return;
+  elements.credentialsDialog.showPopover({ source: elements.credentialsButton });
 }
 
 function handleAccessError(message) {
@@ -350,12 +366,27 @@ function handleAccessError(message) {
   return true;
 }
 
+/** Short, readable text for the table; the full diagnostic stays available in the details. */
+function friendlyError(message) {
+  const technical = String(message ?? "").trim();
+  if (!technical) return { short: "", technical: "" };
+  if (isAccessError(technical)) return { short: "Sesión vencida", technical };
+  if (/\bTimeout \d+\s*ms exceeded\b/i.test(technical)) return { short: "Tiempo de espera agotado", technical };
+  const looksTechnical = technical.includes("\n") || technical.length > 90 ||
+    /Call log|locator\.|page\.\w+:|browserContext\.|\bat \S+:\d+|ERR_|ECONN|Error:/i.test(technical);
+  return { short: looksTechnical ? "No se pudo consultar la REQ" : technical, technical };
+}
+
 function webError(message) {
-  if (isAccessError(message)) return "Se necesita renovar el acceso a MiAsistencia360";
-  if (/^(?:Error:\s*)?(?:locator|page|browserContext)\.\w+:\s*Timeout \d+\s*ms exceeded\b/i.test(String(message ?? "").trim())) {
-    return "MiAsistencia360 no respondió a tiempo. Vuelve a consultar la REQ.";
-  }
-  return message;
+  return friendlyError(message).short;
+}
+
+/** The problem a saved result carries: a failed query row or a stale row whose refresh failed. */
+function resultProblem(result) {
+  const stale = Boolean(result?.refreshError);
+  const source = stale ? result.refreshError.message : result?.error;
+  if (typeof source !== "string" || !source.trim()) return null;
+  return { ...friendlyError(source), stale, at: stale ? result.refreshError.at ?? null : result?.checkedAt ?? null };
 }
 
 function errorMessage(error: unknown): string {
@@ -371,22 +402,40 @@ async function api<T = unknown>(url: string, options: { method?: string; body?: 
   return body as T;
 }
 
+/** Maps only states the server really reports; the tone drives both the shape and the color of the dot. */
+function monitorIndicator(monitor, schedule) {
+  if (monitor?.activeTask === "query") return { tone: "running", label: "Consultando REQ" };
+  if (monitor?.activeTask === "monitor") return { tone: "running", label: "Monitor en revisión" };
+  if (monitor?.activeTask === "auth") return { tone: "running", label: "Renovando sesión" };
+  if (monitor?.authRequired) return { tone: "error", label: "Sesión vencida" };
+  if (monitor && monitor.running === false && typeof monitor.exitCode === "number" && monitor.exitCode !== 0) {
+    return { tone: "error", label: "Revisión con errores" };
+  }
+  if (schedule?.allowed) {
+    return { tone: "ready", label: schedule.reason === "fuera de horario habilitado" ? "Fuera de horario habilitado" : "Monitor activo" };
+  }
+  if (schedule && schedule.allowed === false) return { tone: "off", label: "Fuera de horario" };
+  return { tone: "unknown", label: "Estado desconocido" };
+}
+
+function setMonitorIndicator({ tone, label }) {
+  document.querySelector("#monitor-label").textContent = label;
+  document.querySelector("#status-dot").className = `status-dot ${tone}`;
+}
+
+function markMonitorUnavailable() {
+  state.monitorUnavailable = true;
+  setMonitorIndicator({ tone: "error", label: "Monitor no disponible" });
+}
+
 function updateMonitor(monitor, schedule, progress, reqs) {
   const busy = Boolean(monitor.activeTask);
-  const label = monitor.activeTask === "query"
-    ? "Consultando REQ"
-    : monitor.activeTask === "monitor"
-      ? "Ejecutando monitor"
-      : monitor.activeTask === "auth"
-        ? "Renovando sesión"
-        : schedule?.allowed
-          ? (schedule.reason === "fuera de horario habilitado" ? "Fuera de horario habilitado" : "Monitor disponible")
-          : "Fuera de horario";
-  document.querySelector("#monitor-label").textContent = label;
+  state.monitorUnavailable = false;
+  setMonitorIndicator(monitorIndicator(monitor, schedule));
   const currentProgress = monitor?.running && progress?.startedAt === monitor.startedAt;
   const runReqs = monitor.selectedReqs ?? reqs;
-  const analyzed = currentProgress ? runReqs.filter((req) => progress.items?.[req] === "success").length : 0;
-  const activeReq = currentProgress ? runReqs.find((req) => progress.items?.[req] === "running") : null;
+  const analyzed = currentProgress ? runReqs.filter((req) => progress?.items?.[req] === "success").length : 0;
+  const activeReq = currentProgress ? runReqs.find((req) => progress?.items?.[req] === "running") : null;
   const monitorTime = currentProgress
     ? `Analizadas ${analyzed} de ${runReqs.length}${activeReq ? ` · Ahora: ${activeReq}` : ""}`
     : !busy && schedule && !schedule.allowed
@@ -397,8 +446,6 @@ function updateMonitor(monitor, schedule, progress, reqs) {
   const timeElement = document.querySelector("#monitor-time");
   const timeLabel = monitorTime ? `${monitorTime} · ${lastReview}` : lastReview;
   if (timeElement.textContent !== timeLabel) timeElement.textContent = timeLabel;
-  const scheduledAccess = schedule?.allowed !== false;
-  document.querySelector("#status-dot").className = `status-dot ${busy ? "running" : scheduledAccess ? "ready" : "off"}`;
   elements.outsideHours.disabled = busy || state.outsideHoursSaving;
   updateRunSelection();
   elements.queryForm.querySelector("button").disabled = busy || Boolean(state.queryPendingReq);
@@ -417,36 +464,42 @@ function eligibleDashboardReqs() {
 function updateRunSelection() {
   const count = selectedReqs().length;
   const total = eligibleDashboardReqs().length;
-  const unavailable = Boolean(state.dashboard?.monitor?.activeTask) || state.dashboard?.schedule?.allowed === false || state.runRequestPending;
-  elements.selectionCount.textContent = count ? `${count} REQ seleccionadas` :
-    state.dashboard?.reqs.length && !total ? "Todas las REQ están bloqueadas" : "Seleccioná REQ en la tabla";
+  const monitor = state.dashboard?.monitor;
+  const unavailable = Boolean(monitor?.activeTask) || state.dashboard?.schedule?.allowed === false || state.runRequestPending;
+  const monitorRunning = monitor?.activeTask === "monitor" || monitor?.running === true;
+  // The loading mark belongs only to the action this browser started, and ends with the run.
+  if (!state.runRequestPending && !monitorRunning) state.runKind = null;
+  if (elements.selectionBar) elements.selectionBar.hidden = !count;
+  elements.selectionCount.textContent = count ? `${count} ${count === 1 ? "seleccionada" : "seleccionadas"}` : "";
   elements.run.disabled = !count || unavailable;
   elements.runAll.disabled = !gridApi || !total || unavailable;
-  const running = state.runRequestPending || state.dashboard?.monitor?.activeTask === "monitor" || state.dashboard?.monitor?.running === true;
-  setLoading(elements.run, running);
-  setLoading(elements.runAll, running);
+  elements.runAll.textContent = total ? `Ejecutar todas (${total})` : "Ejecutar todas";
+  elements.runAll.title = total
+    ? `Ejecuta las ${total} REQ monitoreadas y desbloqueadas, sin importar los filtros ni la selección.`
+    : state.dashboard?.reqs.length ? "Todas las REQ están bloqueadas." : "No hay REQ monitoreadas.";
+  setLoading(elements.run, state.runKind === "selected");
+  setLoading(elements.runAll, state.runKind === "all");
 }
 
-async function runManualMonitor(reqs) {
+async function runManualMonitor(reqs, kind: "all" | "selected" = "selected") {
   if (!reqs.length) { toast("Seleccioná al menos una REQ"); return; }
   if (state.runRequestPending || state.dashboard?.monitor?.activeTask || state.dashboard?.schedule?.allowed === false) return;
   state.runRequestPending = true;
+  state.runKind = kind;
   updateRunSelection();
   try {
     await api("/api/monitor/run", { method: "POST", body: JSON.stringify({ reqs }) });
     await loadDashboard();
     toast("Monitor iniciado");
-  } catch (error) { toast(errorMessage(error)); }
+  } catch (error) { state.runKind = null; toast(errorMessage(error)); }
   finally { state.runRequestPending = false; updateRunSelection(); }
 }
 
+/** Runs every monitored, unblocked REQ without touching the table selection or its filters. */
 async function runAllReqs() {
-  const total = eligibleDashboardReqs().length;
-  if (!gridApi || !total || state.runRequestPending || state.dashboard!.monitor?.activeTask || state.dashboard!.schedule?.allowed === false) return;
-  gridApi.selectAll();
-  const reqs = selectedReqs();
-  if (reqs.length !== total) { toast("No se pudieron seleccionar todas las REQ disponibles"); return; }
-  await runManualMonitor(reqs);
+  const reqs = eligibleDashboardReqs();
+  if (!gridApi || !reqs.length) return;
+  await runManualMonitor(reqs, "all");
 }
 
 function portalStatusLabel(result) {
@@ -512,6 +565,7 @@ const dateSortFields = ["sentAt", "requesterReply", "operationsReply", "checkedA
 const triageLabels = { pending: "Pendientes de respuesta", recent: "Respuesta reciente", due: "Plazos en riesgo" };
 const filterLabels = {
   search: "Buscar", conversation: "Conversación", portal: "Portal", project: "Proyecto",
+  latestReq: "Última REQ por microservicio y tipo",
   microservice: "Microservicio", req: "REQ", type: "Tipo de REQ", status: "Estado del portal",
   blocked: "REQ bloqueadas", reviewedDate: "Fecha de revisión", createdDate: "Fecha de creación",
 };
@@ -557,6 +611,192 @@ function renderTriage(rows) {
   }
 }
 
+// --- Personal view: which quick filters and summary indicators are shown, and in what order. ---
+const viewFilterDefs = [
+  { id: "conversation", label: "Conversación" }, { id: "portal", label: "Estado del portal (lista)" },
+  { id: "type", label: "Tipo de REQ" }, { id: "project", label: "Proyecto" },
+  { id: "microservice", label: "Microservicio" }, { id: "req", label: "REQ" },
+  { id: "status", label: "Estado del portal (búsqueda)" }, { id: "blocked", label: "REQ bloqueadas" },
+  { id: "reviewedDate", label: "Fecha de revisión" }, { id: "createdDate", label: "Fecha de creación" },
+];
+const viewIndicatorDefs = [
+  { id: "all", label: "Total monitoreadas" }, { id: "pending", label: "Pendientes de respuesta" },
+  { id: "recent", label: "Respuesta reciente" }, { id: "due", label: "Plazos en riesgo" },
+];
+const VIEW_PREFS_KEY = "req-monitor:view:v1";
+
+function defaultViewPrefs() {
+  return {
+    filterOrder: viewFilterDefs.map(({ id }) => id),
+    pinnedFilters: ["conversation", "portal", "type"],
+    indicatorOrder: viewIndicatorDefs.map(({ id }) => id),
+    visibleIndicators: viewIndicatorDefs.map(({ id }) => id),
+  };
+}
+
+/** Accepts only known ids, drops duplicates and appends anything missing, so stale storage never breaks the view. */
+function normalizeViewPrefs(raw: any) {
+  const defaults = defaultViewPrefs();
+  const list = (value: unknown, known: string[]) =>
+    Array.isArray(value) ? [...new Set(value.filter((id) => typeof id === "string" && known.includes(id)))] : null;
+  const order = (value: unknown, known: string[]) => {
+    const kept = list(value, known) ?? [];
+    return [...kept, ...known.filter((id) => !kept.includes(id))];
+  };
+  const filterIds = viewFilterDefs.map(({ id }) => id);
+  const indicatorIds = viewIndicatorDefs.map(({ id }) => id);
+  return {
+    filterOrder: order(raw?.filterOrder, filterIds),
+    pinnedFilters: list(raw?.pinnedFilters, filterIds) ?? defaults.pinnedFilters,
+    indicatorOrder: order(raw?.indicatorOrder, indicatorIds),
+    visibleIndicators: list(raw?.visibleIndicators, indicatorIds) ?? defaults.visibleIndicators,
+  };
+}
+
+let viewPrefs = defaultViewPrefs();
+
+function loadViewPrefs() {
+  try { return normalizeViewPrefs(JSON.parse(localStorage.getItem(VIEW_PREFS_KEY) ?? "null")); }
+  catch { return defaultViewPrefs(); }
+}
+
+function saveViewPrefs() {
+  try { localStorage.setItem(VIEW_PREFS_KEY, JSON.stringify(viewPrefs)); }
+  catch { /* The view keeps working for this page when browser storage is unavailable. */ }
+}
+
+function resetViewPrefs() {
+  viewPrefs = defaultViewPrefs();
+  try { localStorage.removeItem(VIEW_PREFS_KEY); } catch { /* Same as above. */ }
+}
+
+/** Pinned filters live in the main bar in the chosen order; the rest stay in the advanced filters. */
+function applyViewLayout() {
+  const quick = document.querySelector("#quick-filters");
+  const advanced = document.querySelector("#advanced-filter-list");
+  const anchor = document.querySelector("#advanced-sort-control");
+  if (!quick?.append || !advanced?.insertBefore) return;
+  closeSearchOptions();
+  const item = (id: string) => document.querySelector(`[data-filter-item="${id}"]`);
+  for (const id of viewPrefs.filterOrder) {
+    const element = item(id);
+    if (!element) continue;
+    const pinned = viewPrefs.pinnedFilters.includes(id);
+    if (pinned) quick.append(element); else advanced.insertBefore(element, anchor);
+    element.dataset.pinned = String(pinned);
+    const input = element.querySelector('input[type="search"]');
+    if (input) {
+      input.dataset.placeholder ??= input.getAttribute("placeholder") ?? "";
+      input.setAttribute("placeholder", pinned
+        ? viewFilterDefs.find((def) => def.id === id)?.label.replace(/ \(.*\)$/, "") ?? "" : input.dataset.placeholder);
+    }
+  }
+}
+
+function applyIndicatorLayout() {
+  const strip = document.querySelector(".triage-strip");
+  if (!strip?.append) return;
+  let visible = 0;
+  for (const id of viewPrefs.indicatorOrder) {
+    const button = strip.querySelector(`[data-triage="${id}"]`);
+    if (!button) continue;
+    const shown = viewPrefs.visibleIndicators.includes(id);
+    button.hidden = !shown;
+    if (shown) visible++;
+    strip.append(button);
+  }
+  strip.hidden = visible === 0;
+  strip.style?.setProperty?.("--triage-columns", String(Math.max(visible, 1)));
+}
+
+function moveInOrder(order: string[], active: string[], id: string, delta: number) {
+  const list = order.filter((entry) => active.includes(entry));
+  const target = list[list.indexOf(id) + delta];
+  if (!target) return order;
+  const next = [...order];
+  const [a, b] = [next.indexOf(id), next.indexOf(target)];
+  [next[a], next[b]] = [next[b], next[a]];
+  return next;
+}
+
+function viewRow(kind: "filter" | "indicator", def, activeIds: string[], active: boolean) {
+  const row = document.createElement("li");
+  row.dataset.viewId = def.id;
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.className = "view-toggle";
+  toggle.dataset.viewAction = "toggle";
+  toggle.setAttribute("aria-pressed", String(active));
+  const verb = kind === "filter" ? "Fijar" : "Mostrar";
+  toggle.innerHTML = `${actionIcon(kind === "filter" ? "pin" : "eye")}<span>${verb}</span><span class="sr-only"> «${escapeHtml(def.label)}» ${kind === "filter" ? "en la barra principal" : "en el resumen"}</span>`;
+  const name = document.createElement("span");
+  name.className = "view-name";
+  name.textContent = def.label;
+  const badge = document.createElement("span");
+  badge.className = "view-state";
+  badge.textContent = active ? (kind === "filter" ? "Fijado" : "Visible") : (kind === "filter" ? "En filtros avanzados" : "Oculto");
+  row.append(toggle, name, badge);
+  if (active) {
+    const position = activeIds.indexOf(def.id);
+    for (const [action, delta, label] of [["up", -1, "Subir"], ["down", 1, "Bajar"]] as const) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "icon-action view-move";
+      button.dataset.viewAction = action;
+      button.setAttribute("aria-label", `${label} ${def.label}`);
+      button.title = label;
+      button.disabled = position + delta < 0 || position + delta >= activeIds.length;
+      button.innerHTML = actionIcon(action);
+      row.append(button);
+    }
+  }
+  return row;
+}
+
+function renderViewDialog(focus?: { id: string; action: string; list: string }) {
+  const filterList = document.querySelector("#view-filter-list");
+  const indicatorList = document.querySelector("#view-indicator-list");
+  if (!filterList?.replaceChildren || !indicatorList?.replaceChildren) return;
+  const pinnedOrder = viewPrefs.filterOrder.filter((id) => viewPrefs.pinnedFilters.includes(id));
+  filterList.replaceChildren(...viewPrefs.filterOrder.map((id) => viewRow("filter",
+    viewFilterDefs.find((def) => def.id === id), pinnedOrder, viewPrefs.pinnedFilters.includes(id))));
+  const shownOrder = viewPrefs.indicatorOrder.filter((id) => viewPrefs.visibleIndicators.includes(id));
+  indicatorList.replaceChildren(...viewPrefs.indicatorOrder.map((id) => viewRow("indicator",
+    viewIndicatorDefs.find((def) => def.id === id), shownOrder, viewPrefs.visibleIndicators.includes(id))));
+  if (focus) {
+    const list = focus.list === "filter" ? filterList : indicatorList;
+    const target = list.querySelector(`[data-view-id="${focus.id}"] [data-view-action="${focus.action}"]:not(:disabled)`) ??
+      list.querySelector(`[data-view-id="${focus.id}"] [data-view-action="toggle"]`);
+    target?.focus();
+  }
+}
+
+function changeView(kind: "filter" | "indicator", id: string, action: string) {
+  const defs = kind === "filter" ? viewFilterDefs : viewIndicatorDefs;
+  const label = defs.find((def) => def.id === id)?.label ?? id;
+  const activeKey = kind === "filter" ? "pinnedFilters" : "visibleIndicators";
+  const orderKey = kind === "filter" ? "filterOrder" : "indicatorOrder";
+  let message = "";
+  if (action === "toggle") {
+    const active = viewPrefs[activeKey].includes(id);
+    viewPrefs[activeKey] = active ? viewPrefs[activeKey].filter((entry) => entry !== id) : [...viewPrefs[activeKey], id];
+    message = kind === "filter"
+      ? `${label} ${active ? "ahora está en Filtros avanzados" : "fijado en la barra principal"}`
+      : `${label} ${active ? "oculto" : "visible"}`;
+  } else {
+    const delta = action === "up" ? -1 : 1;
+    viewPrefs[orderKey] = moveInOrder(viewPrefs[orderKey], viewPrefs[activeKey], id, delta);
+    const position = viewPrefs[orderKey].filter((entry) => viewPrefs[activeKey].includes(entry)).indexOf(id) + 1;
+    message = `${label} en la posición ${position} de ${viewPrefs[activeKey].length}`;
+  }
+  saveViewPrefs();
+  applyViewLayout();
+  applyIndicatorLayout();
+  renderViewDialog({ id, action, list: kind });
+  const status = document.querySelector("#view-status");
+  if (status) status.textContent = message;
+}
+
 function renderFilterChips() {
   const container = document.querySelector("#active-filters");
   if (!container?.dataset) return;
@@ -565,10 +805,13 @@ function renderFilterChips() {
       if (!input?.value || input.value === "all") return [];
       return [[key, filterLabels[key], input.selectedOptions?.[0]?.textContent || input.value]];
     });
+  if (latestReqFilter?.checked) filters.push(["latestReq", "Última REQ por microservicio y tipo", ""]);
   for (const key of Object.keys(gridApi?.getFilterModel?.() ?? {})) {
     if (columnFilterLabels[key]) filters.push([`column:${key}`, columnFilterLabels[key], ""]);
   }
   if (selectedTriage !== "all") filters.unshift(["triage", triageLabels[selectedTriage], ""]);
+  // Clearing only makes sense when something is applied, wherever its control currently lives.
+  if (elements.clearFilters) elements.clearFilters.hidden = filters.length === 0;
   const markup = filters.map(([key, label, value]) =>
     `<button type="button" class="filter-chip" data-remove-filter="${key}" aria-label="Quitar filtro: ${escapeHtml(label)}">${escapeHtml(label)}${value ? `: <span>${escapeHtml(value)}</span>` : ""}<b aria-hidden="true">×</b></button>`).join("");
   if (container.dataset.markup !== markup) {
@@ -730,6 +973,7 @@ const gridOptions = {
           ? `<button class="req-service service-copy" data-copy="${services}" type="button" aria-label="${serviceLabel}: ${services}" title="${serviceLabel}: ${services}"><span>${services}</span>${actionIcon("copy")}</button>`
           : `<span class="req-service" title="${escapeHtml(data.detail)}">${escapeHtml(data.detail)}</span>`;
         return `<div class="req-identity"><div class="req-id-line"><button class="req-number req-copy" data-copy="${escapeHtml(data.req)}" type="button" aria-label="Copiar ${escapeHtml(data.req)}" title="Copiar número de REQ">${escapeHtml(data.req)}</button>${data.locked ? `<span class="locked-mark" role="img" aria-label="Bloqueada" title="Bloqueada">${actionIcon("lock")}</span>` : ""}</div>${service}<span class="req-title" title="${escapeHtml(metadata)}">${escapeHtml(metadata)}</span>
+        ${data.refreshFailure ? `<span class="refresh-warning" title="${escapeHtml(data.refreshFailure)}">${actionIcon("warning")}No se pudo actualizar · ${escapeHtml(data.refreshFailure)}</span>` : ""}
         ${narrowGrid?.matches ? `<div class="compact-row-meta">
           <div><span class="compact-field-label">Conversación</span>${conversationCell(data)}</div>
           <div><span class="compact-field-label">Portal</span>${portalCell(data)}</div>
@@ -912,8 +1156,8 @@ function renderRows(reqs: string[], results: StoredResult[], progress: Dashboard
   state.resultsByReq = byReq;
   const currentProgress = monitor?.running && progress?.startedAt === monitor.startedAt;
   const runReqs = monitor?.selectedReqs ?? reqs;
-  const activeReq = currentProgress ? runReqs.find((req) => progress!.items?.[req] === "running") : null;
-  const analyzed = currentProgress ? runReqs.filter((req) => progress!.items?.[req] === "success").length : 0;
+  const activeReq = currentProgress ? runReqs.find((req) => progress?.items?.[req] === "running") : null;
+  const analyzed = currentProgress ? runReqs.filter((req) => progress?.items?.[req] === "success").length : 0;
   elements.liveProgress.hidden = !currentProgress;
   const liveMessage = currentProgress
     ? `${activeReq ? `Monitoreando ahora: ${activeReq}` : "Preparando siguiente REQ"} · ${analyzed} de ${runReqs.length} revisadas`
@@ -941,7 +1185,7 @@ function renderRows(reqs: string[], results: StoredResult[], progress: Dashboard
     const inferred = inferredProject(result, reqs, byReq);
     const inRun = progress?.startedAt && progress.startedAt === monitor?.startedAt;
     const inScope = !monitor?.selectedReqs || monitor.selectedReqs.includes(req);
-    const checked = inRun && inScope ? progress.items?.[req] : null;
+    const checked = inRun && inScope ? progress?.items?.[req] : null;
     const requesterReplyTime = latestRequesterReplyTime(result);
     const operationsReplyTime = latestOperationsReplyTime(result);
     const requesterTime = sortTimestamp(requesterReplyTime);
@@ -974,6 +1218,7 @@ function renderRows(reqs: string[], results: StoredResult[], progress: Dashboard
             sortTimestamp(result?.activeDeadline?.dueAt || result?.statedDeadlineDate || result?.estimatedDeadlineDate),
        },
       detail: webError(result?.error) || result?.title || "Información no disponible",
+      refreshFailure: result?.refreshError ? resultProblem(result)?.short ?? "No se pudo actualizar" : "",
       checkedAt: result?.checkedAt || null,
       active: Boolean(monitor?.running && checked === "running"),
       progressLabel: checked === "running" ? "En revisión" :
@@ -1045,7 +1290,17 @@ function renderStoredConversation(result) {
   </section>`;
 }
 
+function errorDetailMarkup(problem) {
+  if (!problem?.technical) return "";
+  return `<details class="details-section details-disclosure error-detail">
+      <summary>Ver detalle del error</summary>
+      ${problem.stale ? `<p class="conversation-empty">Se muestra la última información válida; la actualización${problem.at ? ` del ${escapeHtml(formatDate(problem.at))}` : ""} no se completó.</p>` : ""}
+      <pre>${escapeHtml(problem.technical)}</pre>
+    </details>`;
+}
+
 function renderStoredDetails(result) {
+  const problem = resultProblem(result);
   const inferred = inferredProject(result, state.dashboard?.reqs ?? [], state.resultsByReq);
   const reviewer = operationsReviewerName(result?.latestOperationsComment);
   const statusFields = [
@@ -1075,8 +1330,7 @@ function renderStoredDetails(result) {
     ["Última respuesta de Operaciones", latestOperationsReplyTime(result)],
     ...(reviewer ? [["Revisor de Operaciones", reviewer, "person-name"]] : []),
     [result?.estimatedDeadlineDate ? "Plazo estimado" : "Plazo indicado", statedDeadline(result)],
-    ...(typeof result?.error === "string" && result.error.trim()
-      ? [["Error de consulta", webError(result.error)]] : []),
+    ...(problem ? [[problem.stale ? "No se pudo actualizar" : "Error de consulta", problem.short]] : []),
   ];
   const pullRequestField = dashboardPrLinks(result.req, result).size
     ? `<div class="req-pr-field"><dt>Pull request</dt><dd><button class="secondary" type="button" data-edit-pr>Editar enlace del PR</button></dd></div>`
@@ -1112,6 +1366,7 @@ function renderStoredDetails(result) {
         '<p class="conversation-empty">No hay archivos adjuntos en los datos guardados.</p>'}
     </details>
     ${detailsSection("Seguimiento y plazos", [...statusFields, ...trackingFields])}
+    ${errorDetailMarkup(problem)}
     ${detailsSection("Datos de la solicitud", [["Título", result?.title], ...requestFields], pullRequestField)}
     ${detailsSection("Solicitante", requesterFields)}
     ${renderStoredConversation(result)}
@@ -1169,33 +1424,40 @@ function renderAuthStatus(auth: DashboardPayload["auth"]) {
   const accounts = auth?.localSessionAvailable
     ? [...new Set([auth.username ?? null, ...(auth.accounts ?? [])])]
     : [];
-  const summary = accounts.length > 1 ? `${accounts.length} sesiones guardadas` :
-    accounts.length ? "1 sesión guardada" : "Sin sesiones guardadas";
-  document.querySelector("#auth-status").textContent = summary;
-  document.querySelector("#credentials-session-status").textContent = accounts.length
-    ? "Se guardaron estas sesiones en el servidor. Su vigencia se comprueba al consultar el portal."
-    : "Agrega una cuenta de MiAsistencia360 para empezar.";
-  const signature = JSON.stringify(accounts);
+  // Saving a session does not prove the portal still accepts it, so it is never shown as active.
+  const needsRenewal = state.dashboard?.monitor?.authRequired === true;
+  const signature = JSON.stringify([accounts, needsRenewal]);
   if (signature === renderedPortalAccounts) return;
   renderedPortalAccounts = signature;
-  document.querySelector("#portal-account-list").replaceChildren(...accounts.map((username) => {
+  const rows = accounts.map((username) => {
     const row = document.createElement("li");
+    const identity = document.createElement("span");
+    identity.className = "account-identity";
     const label = document.createElement("strong");
     label.textContent = username ?? "Cuenta sin nombre guardado";
     const status = document.createElement("small");
-    status.textContent = "Sesión guardada";
-    row.append(label, status);
+    status.className = needsRenewal ? "account-status needs-renewal" : "account-status";
+    status.textContent = needsRenewal ? "Requiere renovar" : "Sesión guardada";
+    identity.append(label, status);
+    row.append(identity);
     if (username) {
       const renew = document.createElement("button");
       renew.type = "button";
-      renew.className = "secondary";
+      renew.className = "ghost";
       renew.textContent = "Renovar sesión";
       renew.setAttribute("aria-label", `Renovar sesión de ${username}`);
       renew.addEventListener("click", () => openPortalAccountEditor(username));
       row.append(renew);
     }
     return row;
-  }));
+  });
+  if (!rows.length) {
+    const empty = document.createElement("li");
+    empty.className = "account-empty";
+    empty.textContent = "Sin cuentas guardadas";
+    rows.push(empty);
+  }
+  document.querySelector("#portal-account-list").replaceChildren(...rows);
 }
 
 function openPortalAccountEditor(username?: string) {
@@ -1204,6 +1466,7 @@ function openPortalAccountEditor(username?: string) {
   const password = document.querySelector("#credentials-password");
   const submit = elements.credentialsForm.querySelector('button[type="submit"]');
   if (editor.open || submit.disabled) return;
+  if (isPopoverOpen(elements.credentialsDialog)) elements.credentialsDialog.hidePopover();
   document.querySelector("#portal-account-editor-title").textContent = username ? "Renovar sesión" : "Agregar cuenta";
   user.value = username ?? "";
   user.readOnly = Boolean(username);
@@ -1218,6 +1481,7 @@ async function loadDashboard(silent = false) {
     const data = await api<DashboardPayload>("/api/dashboard");
     if (request === dashboardRequestSequence) renderDashboard(data);
   } catch (error) {
+    if (request === dashboardRequestSequence) markMonitorUnavailable();
     if (!silent && request === dashboardRequestSequence) toast(errorMessage(error));
   }
 }
@@ -1268,7 +1532,7 @@ function renderQueryResult(result) {
   elements.queryResult.innerHTML = `
     <div class="lookup-result-heading"><span class="req-number">${escapeHtml(result.req)}</span>
     <h3>${escapeHtml(result.microservices?.filter(Boolean).join(", ") || result.title || "Resultado de consulta")}</h3></div>
-    ${result.error ? `<p>${escapeHtml(webError(result.error))}</p>` : `
+    ${result.error ? `<p>${escapeHtml(webError(result.error))}</p>${errorDetailMarkup(resultProblem(result))}` : `
       <dl class="result-grid">
         <div><dt>Estado de conversación (calculado)</dt><dd><span class="badge ${statusClass(result.conversationStatus)}">${escapeHtml(available(result.conversationStatus))}</span></dd></div>
         <div><dt>Estado del portal</dt><dd>${escapeHtml(result.status?.trim() ? result.status : "Estado no disponible")}</dd></div>
@@ -1398,8 +1662,35 @@ async function queryReq(req, rowButton: any = null) {
   }
 }
 
-elements.credentialsButton.addEventListener("click", () => {
-  openCredentialsDialog();
+// Clicking toggles the popover natively; the arrow key also opens it, as users expect from a menu button.
+elements.credentialsButton.addEventListener("keydown", (event) => {
+  if (event.key === "ArrowDown") {
+    event.preventDefault();
+    openCredentialsDialog();
+  }
+});
+elements.credentialsDialog.addEventListener("toggle", (event) => {
+  const open = event.newState === "open";
+  elements.credentialsButton.setAttribute("aria-expanded", String(open));
+  if (open) elements.credentialsDialog.querySelector("button")?.focus();
+});
+
+const monitorState = document.querySelector(".monitor-state");
+const monitorToggle = document.querySelector("#monitor-toggle");
+monitorToggle.addEventListener("click", () => {
+  const expanded = monitorToggle.getAttribute("aria-expanded") === "true";
+  monitorState.removeAttribute("data-dismissed");
+  monitorToggle.setAttribute("aria-expanded", String(!expanded));
+});
+// WCAG 1.4.13: the extra content can be dismissed without moving the pointer or focus.
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || !monitorState.matches(":hover, :focus-within, :has([aria-expanded='true'])")) return;
+  monitorToggle.setAttribute("aria-expanded", "false");
+  monitorState.setAttribute("data-dismissed", "");
+});
+for (const type of ["pointerenter", "focusin"]) monitorState.addEventListener(type, () => monitorState.removeAttribute("data-dismissed"));
+document.addEventListener("pointerdown", (event) => {
+  if (!monitorState.contains(event.target)) monitorToggle.setAttribute("aria-expanded", "false");
 });
 
 const copyStatus = document.querySelector("#create-req-copy-status");
@@ -1589,10 +1880,10 @@ document.querySelector("#req-details-close").addEventListener("click", () => ele
 
 const portalAccountEditor = document.querySelector("#portal-account-editor");
 document.querySelector("#portal-account-add").addEventListener("click", () => openPortalAccountEditor());
-document.querySelector("#portal-accounts-close").addEventListener("click", () => elements.credentialsDialog.close());
 document.querySelector("#credentials-cancel").addEventListener("click", () => portalAccountEditor.close());
 portalAccountEditor.addEventListener("close", () => {
   document.querySelector("#credentials-password").value = "";
+  elements.credentialsButton.focus();
 });
 
 elements.credentialsForm.addEventListener("submit", async (event) => {
@@ -1855,8 +2146,31 @@ elements.list.addEventListener("click", async (event) => {
   finally { deleteButton.disabled = false; setLoading(deleteButton, false); }
 });
 
-elements.run.addEventListener("click", () => runManualMonitor(selectedReqs()));
+elements.run.addEventListener("click", () => runManualMonitor(selectedReqs(), "selected"));
 elements.runAll.addEventListener("click", runAllReqs);
+elements.clearSelection.addEventListener("click", () => {
+  gridApi?.deselectAll();
+  elements.runAll.focus();
+});
+
+const viewDialog = document.querySelector("#view-dialog");
+for (const [kind, selector] of [["filter", "#view-filter-list"], ["indicator", "#view-indicator-list"]] as const) {
+  document.querySelector(selector).addEventListener("click", (event) => {
+    const button = event.target.closest("[data-view-action]");
+    const id = button?.closest("[data-view-id]")?.dataset.viewId;
+    if (button && id && !button.disabled) changeView(kind, id, button.dataset.viewAction);
+  });
+}
+document.querySelector("#view-reset").addEventListener("click", () => {
+  resetViewPrefs();
+  applyViewLayout();
+  applyIndicatorLayout();
+  renderViewDialog();
+  document.querySelector("#view-status").textContent = "Vista restablecida a los valores predeterminados";
+  document.querySelector("#view-reset").focus();
+});
+viewDialog.addEventListener("toggle", (event) => { if (event.newState === "open") renderViewDialog(); });
+viewDialog.addEventListener("beforetoggle", (event) => { if (event.newState === "open") renderViewDialog(); });
 elements.clearFilters.addEventListener("click", clearTableFilters);
 narrowGrid?.addEventListener("change", ({ matches }) => {
   gridApi?.setColumnsVisible(secondaryGridColumns, !matches);
@@ -1880,6 +2194,7 @@ document.querySelector("#active-filters").addEventListener("click", async (event
   const key = event.target.closest("[data-remove-filter]")?.dataset.removeFilter;
   if (!key) return;
   if (key === "triage") selectedTriage = "all";
+  else if (key === "latestReq" && latestReqFilter) latestReqFilter.checked = false;
   else if (key.startsWith("column:")) await gridApi?.setColumnFilterModel(key.slice(7), null);
   else {
     const input = primaryFilters[key] ?? elements.tableFilters[key];
@@ -2018,6 +2333,9 @@ elements.outsideHours.addEventListener("click", async () => {
 });
 
 async function start() {
+  viewPrefs = loadViewPrefs();
+  applyViewLayout();
+  applyIndicatorLayout();
   try {
     await loadDashboard();
   } catch (error) {

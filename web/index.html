@@ -18,22 +18,11 @@
         <span>Mi Asistencia <b>360</b></span>
       </a>
       <div class="header-actions">
-        <button id="create-req-button" class="secondary" type="button">Crear REQ</button>
-        <div class="monitor-state">
-          <span id="status-dot" class="status-dot"></span>
-          <div>
-            <strong id="monitor-label">Conectando</strong>
-            <small id="monitor-time" aria-live="polite">Sin información</small>
-          </div>
-        </div>
-        <div>
-          <div class="account-actions">
-            <button id="credentials-button" class="credentials-button" type="button" title="Administrar cuentas de MiAsistencia360"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 17l5-5-5-5m5 5H3"/><path d="M12 3h7a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-7"/></svg><span>Cuentas del portal</span></button>
-            <button id="settings-button" class="secondary settings-button" type="button" commandfor="settings-dialog" command="show-modal" aria-label="Configuración" title="Configuración del monitoreo">
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2h-1a1 1 0 0 0-1 1v.2a2 2 0 0 1-1 1.7l-.4.2a2 2 0 0 1-2 0l-.2-.1a1 1 0 0 0-1.4.4l-1 1.7a1 1 0 0 0 .4 1.4l.2.1a2 2 0 0 1 1 1.7v.5a2 2 0 0 1-1 1.8l-.2.1a1 1 0 0 0-.4 1.4l1 1.7a1 1 0 0 0 1.4.4l.2-.1a2 2 0 0 1 2 0l.4.2a2 2 0 0 1 1 1.7v.2a1 1 0 0 0 1 1h2a1 1 0 0 0 1-1v-.2a2 2 0 0 1 1-1.7l.4-.2a2 2 0 0 1 2 0l.2.1a1 1 0 0 0 1.4-.4l1-1.7a1 1 0 0 0-.4-1.4l-.2-.1a2 2 0 0 1-1-1.8v-.5a2 2 0 0 1 1-1.7l.2-.1a1 1 0 0 0 .4-1.4l-1-1.7a1 1 0 0 0-1.4-.4l-.2.1a2 2 0 0 1-2 0l-.4-.2a2 2 0 0 1-1-1.7V3a1 1 0 0 0-1-1z" transform="translate(0 1.3)"/><circle cx="12" cy="12" r="3"/></svg>
-            </button>
-          </div>
-          <small id="auth-status" role="status">Comprobando sesión local</small>
+        <div class="account-actions">
+          <button id="credentials-button" class="credentials-button" type="button" popovertarget="credentials-dialog" aria-haspopup="dialog" aria-expanded="false" aria-controls="credentials-dialog" title="Cuentas de MiAsistencia360"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3 19c.6-3.3 3-5 6-5s5.4 1.7 6 5"/><path d="M16 5.2a3 3 0 0 1 0 5.6M18 14.4c1.8.6 2.8 2.2 3 4.6"/></svg><span>Cuentas</span><svg class="icon chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+          <button id="settings-button" class="secondary settings-button" type="button" commandfor="settings-dialog" command="show-modal" aria-label="Configuración" title="Configuración del monitoreo">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2h-1a1 1 0 0 0-1 1v.2a2 2 0 0 1-1 1.7l-.4.2a2 2 0 0 1-2 0l-.2-.1a1 1 0 0 0-1.4.4l-1 1.7a1 1 0 0 0 .4 1.4l.2.1a2 2 0 0 1 1 1.7v.5a2 2 0 0 1-1 1.8l-.2.1a1 1 0 0 0-.4 1.4l1 1.7a1 1 0 0 0 1.4.4l.2-.1a2 2 0 0 1 2 0l.4.2a2 2 0 0 1 1 1.7v.2a1 1 0 0 0 1 1h2a1 1 0 0 0 1-1v-.2a2 2 0 0 1 1-1.7l.4-.2a2 2 0 0 1 2 0l.2.1a1 1 0 0 0 1.4-.4l1-1.7a1 1 0 0 0-.4-1.4l-.2-.1a2 2 0 0 1-1-1.8v-.5a2 2 0 0 1 1-1.7l.2-.1a1 1 0 0 0 .4-1.4l-1-1.7a1 1 0 0 0-1.4-.4l-.2.1a2 2 0 0 1-2 0l-.4-.2a2 2 0 0 1-1-1.7V3a1 1 0 0 0-1-1z" transform="translate(0 1.3)"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
         </div>
       </div>
     </header>
@@ -45,11 +34,15 @@
             <h1>REQ monitoreadas</h1>
             <p class="section-description">Seguí las respuestas y los plazos de tus solicitudes.</p>
           </div>
-          <div class="actions">
-            <button id="run-all-button" class="secondary" type="button" disabled>Ejecutar todas</button>
-            <button id="run-button" class="secondary" type="button" disabled>Ejecutar selección</button>
-            <button id="lookup-button" class="secondary" type="button" commandfor="lookup-dialog" command="show-modal">Consulta directa</button>
-            <button id="add-button" class="primary" type="button" commandfor="add-dialog" command="show-modal"><span aria-hidden="true">+</span> Agregar REQ</button>
+          <div class="actions" role="toolbar" aria-label="Acciones de REQ">
+            <div class="monitor-state">
+              <button id="monitor-toggle" class="monitor-pill" type="button" aria-expanded="false" aria-controls="monitor-time" aria-describedby="monitor-time"><span id="status-dot" class="status-dot unknown" aria-hidden="true"></span><strong id="monitor-label">Conectando</strong></button>
+              <div id="monitor-time" class="monitor-popover" role="status">Sin información</div>
+            </div>
+            <span class="toolbar-divider" aria-hidden="true"></span>
+            <button id="create-req-button" class="ghost" type="button" title="Crear una REQ nueva en MiAsistencia360"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 5h6v6m0-6-9 9"/><path d="M19 13v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg>Crear REQ</button>
+            <button id="lookup-button" class="ghost" type="button" commandfor="lookup-dialog" command="show-modal" title="Consultar una REQ sin agregarla al monitoreo"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>Consulta directa</button>
+            <button id="add-button" class="primary" type="button" commandfor="add-dialog" command="show-modal" title="Agregar una REQ existente al monitoreo"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Agregar REQ</button>
           </div>
         </div>
         <div class="triage-strip" role="group" aria-label="Resumen de monitoreo">
@@ -59,71 +52,81 @@
           <button type="button" data-triage="due" aria-pressed="false" title="Plazos vencidos, próximos en 24 horas o que vencen hoy"><span>Plazos en riesgo</span><output>—</output></button>
         </div>
         <div id="live-progress" class="live-progress" role="status" aria-live="polite" hidden></div>
-        <div class="filter-bar" role="group" aria-label="Filtros de REQ">
+        <div class="filter-bar" role="group" aria-label="Búsqueda y filtros rápidos">
           <label class="workspace-search">
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
             <span class="sr-only">Buscar por REQ, proyecto o microservicio</span>
             <input id="filter-search" type="search" placeholder="Buscar REQ, proyecto o microservicio" autocomplete="off">
           </label>
-          <label><span class="sr-only">Conversación</span><select id="filter-conversation">
-            <option value="">Toda conversación</option>
-          </select></label>
-          <label><span class="sr-only">Estado del portal</span><select id="filter-portal">
-            <option value="">Todo estado del portal</option>
-          </select></label>
-          <div class="search-filter quick-type-filter" data-filter="type">
-            <label for="filter-type" class="sr-only">Tipo de REQ</label>
-            <div class="search-filter-field"><input id="filter-type" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-type-options" placeholder="Tipo de REQ" autocomplete="off"><button type="button" class="search-filter-toggle" data-filter-toggle="type" aria-label="Mostrar tipos de REQ">⌄</button></div>
-            <div id="filter-type-options" class="search-filter-options" role="listbox" aria-label="Tipos de REQ disponibles" hidden></div>
+          <div id="quick-filters" class="quick-filters">
+            <label data-filter-item="conversation"><span class="filter-label">Conversación</span><select id="filter-conversation">
+              <option value="">Toda conversación</option>
+            </select></label>
+            <label data-filter-item="portal"><span class="filter-label">Estado del portal</span><select id="filter-portal">
+              <option value="">Todo estado del portal</option>
+            </select></label>
+            <div class="search-filter quick-type-filter" data-filter="type" data-filter-item="type">
+              <label for="filter-type" class="filter-label">Tipo de REQ</label>
+              <div class="search-filter-field"><input id="filter-type" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-type-options" placeholder="Tipo de REQ" autocomplete="off"><button type="button" class="search-filter-toggle" data-filter-toggle="type" aria-label="Mostrar tipos de REQ" title="Mostrar tipos de REQ">⌄</button></div>
+              <div id="filter-type-options" class="search-filter-options" role="listbox" aria-label="Tipos de REQ disponibles" hidden></div>
+            </div>
           </div>
+          <button id="clear-filters-button" class="secondary" type="button" hidden>Limpiar filtros</button>
         </div>
         <div class="filter-tools">
-          <button id="clear-filters-button" class="secondary" type="button">Limpiar filtros</button>
           <details id="advanced-filters" class="advanced-filters">
-          <summary>Filtros avanzados</summary>
-          <div class="table-filters">
+          <summary><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16l-6 7.5V19l-4-2v-4.5L4 5Z"/></svg>Filtros avanzados</summary>
+          <div id="advanced-filter-list" class="table-filters">
           <label class="latest-req-filter"><input id="filter-latest-req" type="checkbox" checked>Solo la última REQ por microservicio y tipo</label>
-          <div class="search-filter" data-filter="project">
-            <label for="filter-project">Proyecto</label>
-            <div class="search-filter-field has-date-order"><input id="filter-project" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-project-options" placeholder="Buscar o elegir" autocomplete="off"><button type="button" class="search-filter-toggle" data-filter-toggle="project" aria-label="Mostrar proyectos">⌄</button><button type="button" class="date-sort-button" data-date-order="project" aria-label="Ordenar por fecha desde Proyecto">↓</button></div>
+          <div class="search-filter" data-filter="project" data-filter-item="project">
+            <label for="filter-project" class="filter-label">Proyecto</label>
+            <div class="search-filter-field has-date-order"><input id="filter-project" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-project-options" placeholder="Buscar o elegir" autocomplete="off"><button type="button" class="search-filter-toggle" data-filter-toggle="project" aria-label="Mostrar proyectos" title="Mostrar proyectos">⌄</button><button type="button" class="date-sort-button" data-date-order="project" aria-label="Ordenar por fecha desde Proyecto" title="Ordenar por fecha desde Proyecto">↓</button></div>
             <div id="filter-project-options" class="search-filter-options" role="listbox" aria-label="Proyectos disponibles" hidden></div>
           </div>
-          <div class="search-filter" data-filter="microservice">
-            <label for="filter-microservice">Microservicio</label>
-            <div class="search-filter-field has-date-order"><input id="filter-microservice" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-microservice-options" placeholder="Buscar o elegir" autocomplete="off"><button type="button" class="search-filter-toggle" data-filter-toggle="microservice" aria-label="Mostrar microservicios">⌄</button><button type="button" class="date-sort-button" data-date-order="microservice" aria-label="Ordenar por fecha desde Microservicio">↓</button></div>
+          <div class="search-filter" data-filter="microservice" data-filter-item="microservice">
+            <label for="filter-microservice" class="filter-label">Microservicio</label>
+            <div class="search-filter-field has-date-order"><input id="filter-microservice" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-microservice-options" placeholder="Buscar o elegir" autocomplete="off"><button type="button" class="search-filter-toggle" data-filter-toggle="microservice" aria-label="Mostrar microservicios" title="Mostrar microservicios">⌄</button><button type="button" class="date-sort-button" data-date-order="microservice" aria-label="Ordenar por fecha desde Microservicio" title="Ordenar por fecha desde Microservicio">↓</button></div>
             <div id="filter-microservice-options" class="search-filter-options" role="listbox" aria-label="Microservicios disponibles" hidden></div>
           </div>
-          <div class="search-filter" data-filter="req">
-            <label for="filter-req">REQ</label>
-            <div class="search-filter-field"><input id="filter-req" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-req-options" placeholder="Buscar o elegir" autocomplete="off"><button type="button" class="search-filter-toggle" data-filter-toggle="req" aria-label="Mostrar REQ">⌄</button></div>
+          <div class="search-filter" data-filter="req" data-filter-item="req">
+            <label for="filter-req" class="filter-label">REQ</label>
+            <div class="search-filter-field"><input id="filter-req" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-req-options" placeholder="Buscar o elegir" autocomplete="off"><button type="button" class="search-filter-toggle" data-filter-toggle="req" aria-label="Mostrar REQ" title="Mostrar REQ">⌄</button></div>
             <div id="filter-req-options" class="search-filter-options" role="listbox" aria-label="REQ disponibles" hidden></div>
           </div>
-          <div class="search-filter" data-filter="status">
-            <label for="filter-status">Estado del portal</label>
-            <div class="search-filter-field"><input id="filter-status" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-status-options" placeholder="Buscar o elegir" autocomplete="off"><button type="button" class="search-filter-toggle" data-filter-toggle="status" aria-label="Mostrar estados del portal">⌄</button></div>
+          <div class="search-filter" data-filter="status" data-filter-item="status">
+            <label for="filter-status" class="filter-label">Estado del portal</label>
+            <div class="search-filter-field"><input id="filter-status" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-status-options" placeholder="Buscar o elegir" autocomplete="off"><button type="button" class="search-filter-toggle" data-filter-toggle="status" aria-label="Mostrar estados del portal" title="Mostrar estados del portal">⌄</button></div>
             <div id="filter-status-options" class="search-filter-options" role="listbox" aria-label="Estados del portal disponibles" hidden></div>
           </div>
-          <div class="filter-sort-control"><label for="filter-blocked">REQ bloqueadas</label><div class="filter-sort-field"><select id="filter-blocked">
+          <div class="filter-sort-control" data-filter-item="blocked"><label for="filter-blocked" class="filter-label">REQ bloqueadas</label><div class="filter-sort-field"><select id="filter-blocked">
               <option value="all" selected>Todas</option><option value="only">Solo bloqueadas</option><option value="hide">Ocultar bloqueadas</option>
             </select></div></div>
-          <div class="filter-sort-control"><label for="filter-reviewed-date">Fecha de revisión</label><input id="filter-reviewed-date" type="date" aria-label="Filtrar por fecha de revisión"></div>
-          <div class="filter-sort-control"><label for="filter-created-date">Fecha de creación</label><input id="filter-created-date" type="date" aria-label="Filtrar por fecha de creación"></div>
-          <div class="filter-sort-control"><label for="sort-date">Ordenar por fecha</label><div class="filter-sort-field has-date-order"><select id="sort-date">
+          <div class="filter-sort-control" data-filter-item="reviewedDate"><label for="filter-reviewed-date" class="filter-label">Fecha de revisión</label><input id="filter-reviewed-date" type="date" aria-label="Filtrar por fecha de revisión"></div>
+          <div class="filter-sort-control" data-filter-item="createdDate"><label for="filter-created-date" class="filter-label">Fecha de creación</label><input id="filter-created-date" type="date" aria-label="Filtrar por fecha de creación"></div>
+          <div id="advanced-sort-control" class="filter-sort-control"><label for="sort-date">Ordenar por fecha</label><div class="filter-sort-field has-date-order"><select id="sort-date">
               <option value="sentAt">Enviado (creación)</option>
               <option value="requesterReply">Respuesta del usuario</option>
               <option value="operationsReply">Respuesta de Operaciones</option>
               <option value="checkedAt">Revisión</option>
               <option value="deadline">Plazo</option>
               <option value="activity">Última actividad</option>
-            </select><button type="button" class="date-sort-button" data-date-order="date" aria-label="Ordenar por fecha elegida">↓</button></div></div>
+            </select><button type="button" class="date-sort-button" data-date-order="date" aria-label="Ordenar por fecha elegida" title="Ordenar por fecha elegida">↓</button></div></div>
+          <div class="filter-customize"><button id="customize-view-button" class="ghost" type="button" commandfor="view-dialog" command="show-modal"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5M9 3h6l-1 6 3 3H7l3-3-1-6Z"/></svg>Personalizar filtros rápidos</button></div>
           </div>
           </details>
         </div>
         <div id="active-filters" class="active-filters" aria-label="Filtros aplicados"></div>
         <div class="table-wrap">
-          <div class="table-filter-actions">
+          <div class="table-filter-actions" role="toolbar" aria-label="Acciones de la tabla">
             <p id="filter-count" class="filter-count" aria-live="polite"></p>
-            <span id="selection-count" class="selection-count" role="status">Seleccioná REQ en la tabla</span>
+            <div class="table-run-actions">
+              <div id="selection-bar" class="selection-bar" hidden>
+                <span id="selection-count" class="selection-count" role="status"></span>
+                <button id="run-button" class="primary" type="button" disabled>Ejecutar selección</button>
+                <button id="clear-selection-button" class="ghost" type="button">Quitar selección</button>
+              </div>
+              <button id="run-all-button" class="secondary" type="button" disabled>Ejecutar todas</button>
+            </div>
           </div>
           <div id="req-grid" aria-label="Tabla de REQ monitoreadas"></div>
           <div id="empty-state" class="empty-state" hidden>No hay REQ configuradas.</div>
@@ -163,6 +166,11 @@
           <h2 id="settings-title">Configuración del monitoreo</h2>
           <button class="secondary" type="button" commandfor="settings-dialog" command="close">Cerrar</button>
         </header>
+        <section class="command-section">
+          <h3>Vista</h3>
+          <p>Elige qué filtros rápidos e indicadores ver y en qué orden.</p>
+          <button id="settings-view-button" class="secondary" type="button" commandfor="view-dialog" command="show-modal">Personalizar vista</button>
+        </section>
         <section class="command-section">
           <h3>Frecuencia automática</h3>
           <p>El intervalo se aplica al monitor automático sin iniciar una revisión inmediata. Usa 0 para pausarlo.</p>
@@ -360,14 +368,31 @@ usuario de red:   46075453</pre>
       <div id="req-details-content"></div>
     </dialog>
 
-    <dialog closedby="any" id="credentials-dialog" aria-labelledby="portal-accounts-title">
-      <h2 id="portal-accounts-title">Cuentas del portal</h2>
-      <p id="credentials-session-status" role="status">Buscando sesiones guardadas…</p>
-      <ul id="portal-account-list" aria-label="Sesiones de MiAsistencia360"></ul>
+    <div id="credentials-dialog" class="accounts-menu" popover="auto" role="dialog" aria-labelledby="portal-accounts-title">
+      <h2 id="portal-accounts-title">Cuentas</h2>
+      <ul id="portal-account-list" aria-label="Cuentas de MiAsistencia360"></ul>
+      <button id="portal-account-add" class="secondary" type="button"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Agregar cuenta</button>
+    </div>
+
+    <dialog closedby="any" id="view-dialog" class="workspace-dialog command-panel" aria-labelledby="view-title">
+      <header class="details-dialog-header">
+        <h2 id="view-title">Personalizar vista</h2>
+        <button class="secondary" type="button" commandfor="view-dialog" command="close">Cerrar</button>
+      </header>
+      <section class="command-section" aria-labelledby="view-filters-title">
+        <h3 id="view-filters-title">Filtros rápidos</h3>
+        <p>Los filtros fijados aparecen en la barra principal. Los demás siguen disponibles en Filtros avanzados.</p>
+        <ol id="view-filter-list" class="view-list"></ol>
+      </section>
+      <section class="command-section" aria-labelledby="view-indicators-title">
+        <h3 id="view-indicators-title">Indicadores de resumen</h3>
+        <p>Ocultar un indicador no cambia los datos ni el monitor.</p>
+        <ol id="view-indicator-list" class="view-list"></ol>
+      </section>
       <div class="dialog-actions">
-        <button id="portal-accounts-close" class="secondary" type="button">Cerrar</button>
-        <button id="portal-account-add" class="primary" type="button" autofocus>Agregar cuenta</button>
+        <button id="view-reset" class="secondary" type="button">Restablecer valores predeterminados</button>
       </div>
+      <p id="view-status" class="sr-only" role="status"></p>
     </dialog>
 
     <dialog closedby="any" id="portal-account-editor" aria-labelledby="portal-account-editor-title">

@@ -136,9 +136,35 @@ test("portal accounts list saved sessions and separate adding from renewal", asy
         pathname.endsWith(".css") ? "text/css" : "text/html" }) : route.fulfill({ status: 404 });
     });
     await page.goto("http://grid.local/");
-    await page.getByRole("button", { name: "Cuentas del portal" }).click();
-    const overview = page.getByRole("dialog", { name: "Cuentas del portal" });
+    const toggle = page.getByRole("button", { name: "Cuentas", exact: true });
+    const overview = page.locator("#credentials-dialog");
+    assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+    assert.equal(await page.locator("#auth-status").count(), 0, "no permanent session summary under the button");
+    await toggle.click();
+    await overview.waitFor();
+    assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+    assert.deepEqual(await overview.locator("h2").allInnerTexts(), ["Cuentas"]);
+    assert.equal(await overview.getByRole("button", { name: "Cerrar" }).count(), 0);
+    assert.match(await overview.innerText(), /first\.user[\s\S]*second\.user/);
+    assert.doesNotMatch(await overview.innerText(), /Se guardaron estas sesiones|activa|vigente/i);
+    const box = await overview.boundingBox();
+    const anchor = await toggle.boundingBox();
+    assert.ok(box && anchor && box.y >= anchor.y + anchor.height - 1 && box.x >= 0 && box.x + box.width <= 1280 + 1,
+      "the menu opens right below its button and stays on screen");
+    await page.keyboard.press("Escape");
+    await overview.waitFor({ state: "hidden" });
+    await toggle.click();
+    await overview.waitFor();
+    await page.mouse.click(5, 400);
+    await overview.waitFor({ state: "hidden" });
+    await toggle.click();
+    await overview.waitFor();
+    await toggle.click();
+    await overview.waitFor({ state: "hidden" });
+
+    await toggle.click();
     await overview.getByRole("button", { name: "Renovar sesión de second.user" }).click();
+    await overview.waitFor({ state: "hidden" });
     const editor = page.locator("#portal-account-editor");
     const user = editor.getByLabel("Usuario");
     const password = editor.getByLabel("Contraseña");
@@ -148,6 +174,7 @@ test("portal accounts list saved sessions and separate adding from renewal", asy
     await password.fill("synthetic renewal");
     await editor.getByRole("button", { name: "Guardar sesión" }).click();
     await editor.waitFor({ state: "hidden" });
+    await toggle.click();
     assert.equal(await overview.getByText("Sesión guardada", { exact: true }).count(), 2);
     await overview.getByRole("button", { name: "Agregar cuenta" }).click();
     assert.equal(await user.inputValue(), "");
@@ -156,6 +183,8 @@ test("portal accounts list saved sessions and separate adding from renewal", asy
     await user.fill("third.user");
     await password.fill("synthetic addition");
     await editor.getByRole("button", { name: "Guardar sesión" }).click();
+    await editor.waitFor({ state: "hidden" });
+    await toggle.click();
     await overview.getByRole("button", { name: "Renovar sesión de third.user" }).waitFor();
     assert.deepEqual(saves, [
       { username: "second.user", password: "synthetic renewal" },
@@ -1134,7 +1163,7 @@ test("query arrows and monitor buttons show busy feedback until their work finis
     await run.click();
     await page.waitForFunction(() => document.querySelector("#run-all-button")?.getAttribute("aria-busy") === "true");
     finishRun?.();
-    await page.waitForFunction(() => document.querySelector("#monitor-label")?.textContent === "Ejecutando monitor");
+    await page.waitForFunction(() => document.querySelector("#monitor-label")?.textContent === "Monitor en revisión");
     assert.equal(await run.getAttribute("aria-busy"), "true", "busy feedback persists throughout the monitor run");
     activeTask = null;
     await page.reload();
