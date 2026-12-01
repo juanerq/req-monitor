@@ -334,9 +334,17 @@ test("Acceso displays only an unverified username label and local session availa
   const html = fs.readFileSync("web/index.html", "utf8");
   assert.match(html, /id="auth-status"/);
   assert.match(html, /id="credentials-session-status"/);
-  const fields = new Map<string, { textContent: string; value: string; open?: boolean }>();
-  const document = { querySelector: (selector: string) => {
-    if (!fields.has(selector)) fields.set(selector, { textContent: "", value: "" });
+  function element() {
+    return {
+      textContent: "", value: "", children: [] as { textContent: string }[],
+      append(...items: { textContent: string }[]) { this.children.push(...items); },
+      replaceChildren(...items: { textContent: string }[]) { this.children = items; },
+      setAttribute() {}, addEventListener() {},
+    };
+  }
+  const fields = new Map<string, ReturnType<typeof element>>();
+  const document = { createElement: element, querySelector: (selector: string) => {
+    if (!fields.has(selector)) fields.set(selector, element());
     return fields.get(selector);
   } };
   const context = vm.createContext({ document, URL, console, agGrid: mockGrid({ innerHTML: "" }).agGrid });
@@ -344,29 +352,25 @@ test("Acceso displays only an unverified username label and local session availa
   vm.runInContext(`${script}\nthis.renderAuthStatusForTest = renderAuthStatus;`, context);
   const render = (context as { renderAuthStatusForTest: (auth: object) => void }).renderAuthStatusForTest;
   render({ username: "<unverified>", localSessionAvailable: true, password: "synthetic-secret" });
-  assert.match(fields.get("#auth-status")?.textContent ?? "", /sesión local.*sin verificar/i);
-  assert.equal(fields.get("#credentials-username")?.value, "<unverified>");
+  assert.match(fields.get("#auth-status")?.textContent ?? "", /1 sesión guardada/i);
+  assert.equal(fields.get("#portal-account-list")?.children.length, 1);
   assert.doesNotMatch([...fields.values()].map((field) => field.textContent).join(" "), /synthetic-secret/);
-  fields.get("#credentials-dialog")!.open = true;
-  fields.get("#credentials-username")!.value = "manual.edit";
-  render({ username: "entered.user", localSessionAvailable: true });
-  assert.equal(fields.get("#credentials-username")?.value, "manual.edit", "background refresh must not overwrite form edits");
-  fields.get("#credentials-dialog")!.open = false;
+  render({ username: "entered.user", accounts: ["entered.user", "second.user"], localSessionAvailable: true });
+  assert.match(fields.get("#auth-status")?.textContent ?? "", /2 sesiones guardadas/i);
+  assert.equal(fields.get("#portal-account-list")?.children.length, 2);
   render({ username: null, localSessionAvailable: false });
-  assert.match(fields.get("#auth-status")?.textContent ?? "", /sin sesión local/i);
-  assert.equal(fields.get("#credentials-username")?.value, "");
+  assert.match(fields.get("#auth-status")?.textContent ?? "", /sin sesiones guardadas/i);
+  assert.equal(fields.get("#portal-account-list")?.children.length, 0);
 });
 
 test("manual REQ query opens Acceso for authentication errors without showing CLI commands", async () => {
   const button = { disabled: false, textContent: "Consultar REQ" };
   const dialog = { open: false, shows: 0, showModal() { this.open = true; this.shows++; } };
-  const username = { focuses: 0, focus() { this.focuses++; } };
   const messages: string[] = [];
   let answer: { results?: object[]; error?: string; ok: boolean } = { ok: true };
   const document = { querySelector: (selector: string) => ({
     "#query-form": { querySelector: () => button },
     "#credentials-dialog": dialog,
-    "#credentials-username": username,
   } as Record<string, unknown>)[selector] ?? {} };
   const fetch = async () => ({ ok: answer.ok, status: answer.ok ? 200 : 500,
     json: async () => answer.error ? { error: answer.error } : { results: answer.results } });
@@ -382,7 +386,6 @@ test("manual REQ query opens Acceso for authentication errors without showing CL
   assert.doesNotMatch(messages.join(" "), /pnpm run auth|Consulta completada/);
   await query();
   assert.equal(dialog.shows, 1, "an open dialog must not be opened again");
-  assert.equal(username.focuses, 1);
 
   dialog.open = false;
   answer = { ok: false, error: "Sesión MiAsistencia360 expirada; usa Acceso" };
@@ -948,6 +951,19 @@ test("details show a query error only when the saved result has one", () => {
   ui.render({ error: "Request failed <retry>", checkedAt: "2026-11-19T13:30:00Z" });
   ui.toggle();
   assert.match(ui.cell.innerHTML, /<dt>Error de consulta<\/dt><dd>Request failed &lt;retry&gt;<\/dd>/);
+});
+
+test("dashboard and lookup replace stored Playwright timeout traces with a short message", () => {
+  const ui = dashboardHarness();
+  const error = 'locator.waitFor: Timeout 30000ms exceeded. Call log:\n - waiting for getByRole("textbox") to be visible';
+  const hint = /MiAsistencia360 no respondió a tiempo\. Vuelve a consultar la REQ\./;
+  ui.render({ error });
+  ui.toggle();
+  ui.renderQuery({ error });
+  for (const surface of [ui.list, ui.cell, ui.query]) {
+    assert.match(surface.innerHTML, hint);
+    assert.doesNotMatch(surface.innerHTML, /locator\.waitFor|Call log|getByRole/);
+  }
 });
 
 test("details prioritize the signed Operations reviewer and fall back to the comment author", () => {

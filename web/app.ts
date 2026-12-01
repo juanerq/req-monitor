@@ -341,7 +341,6 @@ function isAccessError(message) {
 function openCredentialsDialog() {
   if (elements.credentialsDialog.open) return;
   elements.credentialsDialog.showModal();
-  document.querySelector("#credentials-username").focus();
 }
 
 function handleAccessError(message) {
@@ -352,7 +351,11 @@ function handleAccessError(message) {
 }
 
 function webError(message) {
-  return isAccessError(message) ? "Se necesita renovar el acceso a MiAsistencia360" : message;
+  if (isAccessError(message)) return "Se necesita renovar el acceso a MiAsistencia360";
+  if (/^(?:Error:\s*)?(?:locator|page|browserContext)\.\w+:\s*Timeout \d+\s*ms exceeded\b/i.test(String(message ?? "").trim())) {
+    return "MiAsistencia360 no respondió a tiempo. Vuelve a consultar la REQ.";
+  }
+  return message;
 }
 
 function errorMessage(error: unknown): string {
@@ -1161,19 +1164,52 @@ function renderDashboard(data: DashboardPayload) {
   }
 }
 
-function renderAuthStatus(auth) {
-  const username = auth?.localSessionAvailable ? auth.username : null;
-  const accounts = auth?.accounts ?? [];
-  const status = auth?.localSessionAvailable
-    ? accounts.length > 0
-      ? `Sesiones locales disponibles, sin verificar en el portal: ${accounts.join(", ")}`
-      : `Sesión local disponible, sin verificar en el portal${username ? ` · Usuario guardado (sin verificar): ${username}` : ""}`
-    : "Sin sesión local disponible · Inicia sesión desde Acceso";
-  document.querySelector("#auth-status").textContent = status;
-  document.querySelector("#credentials-session-status").textContent = status;
-  if (!elements.credentialsDialog.open) {
-    document.querySelector("#credentials-username").value = username || "";
-  }
+let renderedPortalAccounts = "";
+function renderAuthStatus(auth: DashboardPayload["auth"]) {
+  const accounts = auth?.localSessionAvailable
+    ? [...new Set([auth.username ?? null, ...(auth.accounts ?? [])])]
+    : [];
+  const summary = accounts.length > 1 ? `${accounts.length} sesiones guardadas` :
+    accounts.length ? "1 sesión guardada" : "Sin sesiones guardadas";
+  document.querySelector("#auth-status").textContent = summary;
+  document.querySelector("#credentials-session-status").textContent = accounts.length
+    ? "Se guardaron estas sesiones en el servidor. Su vigencia se comprueba al consultar el portal."
+    : "Agrega una cuenta de MiAsistencia360 para empezar.";
+  const signature = JSON.stringify(accounts);
+  if (signature === renderedPortalAccounts) return;
+  renderedPortalAccounts = signature;
+  document.querySelector("#portal-account-list").replaceChildren(...accounts.map((username) => {
+    const row = document.createElement("li");
+    const label = document.createElement("strong");
+    label.textContent = username ?? "Cuenta sin nombre guardado";
+    const status = document.createElement("small");
+    status.textContent = "Sesión guardada";
+    row.append(label, status);
+    if (username) {
+      const renew = document.createElement("button");
+      renew.type = "button";
+      renew.className = "secondary";
+      renew.textContent = "Renovar sesión";
+      renew.setAttribute("aria-label", `Renovar sesión de ${username}`);
+      renew.addEventListener("click", () => openPortalAccountEditor(username));
+      row.append(renew);
+    }
+    return row;
+  }));
+}
+
+function openPortalAccountEditor(username?: string) {
+  const editor = document.querySelector("#portal-account-editor");
+  const user = document.querySelector("#credentials-username");
+  const password = document.querySelector("#credentials-password");
+  const submit = elements.credentialsForm.querySelector('button[type="submit"]');
+  if (editor.open || submit.disabled) return;
+  document.querySelector("#portal-account-editor-title").textContent = username ? "Renovar sesión" : "Agregar cuenta";
+  user.value = username ?? "";
+  user.readOnly = Boolean(username);
+  password.value = "";
+  editor.showModal();
+  (username ? password : user).focus();
 }
 
 async function loadDashboard(silent = false) {
@@ -1346,7 +1382,8 @@ async function queryReq(req, rowButton: any = null) {
       toast(data.results[0]?.error ? "No se pudo consultar la REQ" : "Consulta completada");
     }
   } catch (error) {
-    if (!handleAccessError(errorMessage(error))) toast(errorMessage(error));
+    const message = errorMessage(error);
+    if (!handleAccessError(message)) toast(webError(message));
   } finally {
     state.queryPendingReq = null;
     button.disabled = Boolean(state.dashboard?.monitor?.activeTask);
@@ -1550,12 +1587,11 @@ elements.createReqDialog.addEventListener("close", () => {
 
 document.querySelector("#req-details-close").addEventListener("click", () => elements.detailsDialog.close());
 
-document.querySelector("#credentials-cancel").addEventListener("click", () => {
-  document.querySelector("#credentials-password").value = "";
-  elements.credentialsDialog.close();
-});
-
-elements.credentialsDialog.addEventListener("close", () => {
+const portalAccountEditor = document.querySelector("#portal-account-editor");
+document.querySelector("#portal-account-add").addEventListener("click", () => openPortalAccountEditor());
+document.querySelector("#portal-accounts-close").addEventListener("click", () => elements.credentialsDialog.close());
+document.querySelector("#credentials-cancel").addEventListener("click", () => portalAccountEditor.close());
+portalAccountEditor.addEventListener("close", () => {
   document.querySelector("#credentials-password").value = "";
 });
 
@@ -1564,17 +1600,19 @@ elements.credentialsForm.addEventListener("submit", async (event) => {
   const username = document.querySelector("#credentials-username");
   const password = document.querySelector("#credentials-password");
   const submit = elements.credentialsForm.querySelector('button[type="submit"]');
+  if (submit.disabled) return;
+  const renewing = username.readOnly;
   submit.disabled = true;
   setLoading(submit, true);
-  submit.textContent = "Renovando...";
+  submit.textContent = "Guardando...";
   try {
     await api("/api/auth/renew", {
       method: "POST",
       body: JSON.stringify({ username: username.value.trim(), password: password.value }),
     });
     password.value = "";
-    elements.credentialsDialog.close();
-    toast("Sesión MiAsistencia360 renovada");
+    portalAccountEditor.close();
+    toast(renewing ? "Sesión renovada" : "Cuenta guardada");
     await loadDashboard(true);
   } catch (error) {
     toast(errorMessage(error));
@@ -1600,7 +1638,7 @@ elements.addForm.addEventListener("submit", async (event) => {
     input.value = "";
     document.querySelector("#add-dialog")?.close?.();
     await loadDashboard();
-    toast(`${reqs.length} REQ agregadas al monitoreo`);
+    toast(`Lista actualizada: ${reqs.length} REQ procesadas. Las REQ nuevas se consultarán automáticamente.`);
   } catch (error) { toast(errorMessage(error)); }
   finally { button.disabled = false; setLoading(button, false); }
 });

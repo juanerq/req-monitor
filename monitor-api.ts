@@ -9,7 +9,7 @@ import { authFilePath, loadAuthEnvironment, validateUsername } from "./auth-sess
 import { listPortalAccounts, savePortalAccount } from "./portal-accounts.js";
 import { PortalRouting } from "./portal-routing.js";
 import { createAccessWarning, monitorAuthErrorDetector, savedSessionVersion } from "./monitor-auth.js";
-import { postToTeams, teamsDestinations } from "./monitor-req.js";
+import { mergeReqResults, postToTeams, teamsDestinations } from "./monitor-req.js";
 import { readMonitorProgress } from "./monitor-progress.js";
 import { eligibleReqs, isValidReviewTime, lockedReqs } from "./finalized-req-lock.js";
 import { repositoryRequestMicroservices } from "./req-details.js";
@@ -96,6 +96,9 @@ type ScheduleDecision = {
 
 let child: ChildProcess | null = null;
 let activeTask: "monitor" | "query" | "auth" | null = null;
+const initialQueries = new Set<string>();
+let initialQueryScheduled = false;
+let shuttingDown = false;
 let allowOutsideHoursRuns = false;
 let intervalMinutes = INTERVAL_MINUTES;
 let nextMonitorTimer: ReturnType<typeof setTimeout> | null = null;
@@ -646,6 +649,7 @@ function runMonitor(source = "manual", selectedReqs: string[] | null = null): bo
     log.end(`[${monitorStatus.finishedAt}] Fin, código ${code}\n`);
     child = null;
     activeTask = null;
+    scheduleInitialQueries();
   });
   return true;
 }
@@ -691,7 +695,7 @@ function scheduleNextMonitor(): void {
 async function queryReqs(reqs: string[]): Promise<unknown[]> {
   if (child || activeTask) throw new Error("El monitor está ocupado");
   fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
-  const output = path.join(ARTIFACTS_DIR, `manual-query-${Date.now()}.json`);
+  const output = path.join(ARTIFACTS_DIR, `manual-query-${Date.now()}-${randomBytes(8).toString("hex")}.json`);
   const tsxCli = path.resolve("node_modules/tsx/dist/cli.mjs");
   const args = [tsxCli, "check-req.ts", ...reqs.flatMap((req) => ["--req", req]), "--output", output];
   let stderr = "";
@@ -706,16 +710,13 @@ async function queryReqs(reqs: string[]): Promise<unknown[]> {
     child.stderr?.on("data", (chunk: Buffer | string) => {
       stderr += chunk.toString();
     });
-    child.on("error", (error) => {
-      child = null;
-      activeTask = null;
-      fs.rmSync(output, { force: true });
-      reject(error);
-    });
+    let spawnError: Error | undefined;
+    child.on("error", (error) => { spawnError = error; });
     child.on("close", () => {
       child = null;
       activeTask = null;
       try {
+        if (spawnError) throw spawnError;
         if (!fs.existsSync(output)) {
           throw new Error(stderr.trim() || "La consulta no produjo resultados");
         }
@@ -726,9 +727,73 @@ async function queryReqs(reqs: string[]): Promise<unknown[]> {
         reject(error);
       } finally {
         fs.rmSync(output, { force: true });
+        scheduleInitialQueries();
       }
     });
   });
+}
+
+function scheduleInitialQueries(): void {
+  if (shuttingDown || initialQueryScheduled || !initialQueries.size) return;
+  initialQueryScheduled = true;
+  setImmediate(() => {
+    initialQueryScheduled = false;
+    void runInitialQueries().catch(() => {
+      console.error("No se pudo guardar la consulta inicial de las REQ agregadas.");
+    });
+  });
+}
+
+function queueNewReqs(previous: string[], next: string[]): void {
+  const known = new Set(previous);
+  for (const req of next) if (!known.has(req)) initialQueries.add(req);
+  scheduleInitialQueries();
+}
+
+async function runInitialQueries(): Promise<void> {
+  if (shuttingDown || child || activeTask || !initialQueries.size || !listPortalAccounts(AUTH_FILE).length) return;
+  const monitored = new Set(readReqs());
+  for (const req of initialQueries) if (!monitored.has(req)) initialQueries.delete(req);
+  const reqs = [...initialQueries].slice(0, MAX_QUERY_REQS);
+  if (!reqs.length) return;
+  for (const req of reqs) initialQueries.delete(req);
+  const selected = new Set(reqs);
+  let results: unknown[];
+  try {
+    results = await queryReqs(reqs);
+  } catch {
+    results = [];
+  }
+  if (shuttingDown) return;
+
+  // Check the latest list after the child exits: a deleted REQ must not be reintroduced.
+  const remaining = new Set(readReqs());
+  const existing = readLockResults();
+  const known = new Set(existing.map(({ req }) => req));
+  const byReq = new Map<string, { req: string; error?: unknown }>();
+  for (const result of results) {
+    if (result && typeof result === "object" && "req" in result && typeof result.req === "string" &&
+        selected.has(result.req) && remaining.has(result.req)) {
+      byReq.set(result.req, { ...result, req: result.req });
+    }
+  }
+  const checkedAt = new Date().toISOString();
+  const updates = reqs.filter((req) => remaining.has(req)).flatMap((req) => {
+    const result = byReq.get(req);
+    if (result && !result.error) return [result];
+    if (known.has(req)) return [];
+    return [result ?? { req, checkedAt, error: "No se pudo completar la consulta inicial" }];
+  });
+  if (!updates.length) return;
+  const temporary = `${RESULTS_FILE}.${randomBytes(8).toString("hex")}.tmp`;
+  try {
+    fs.writeFileSync(temporary, `${JSON.stringify(mergeReqResults(existing, updates), null, 2)}\n`, {
+      mode: 0o600, flag: "wx",
+    });
+    fs.renameSync(temporary, RESULTS_FILE);
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
 }
 
 async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -839,6 +904,7 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
       : mergeReqLists(currentReqs, requestedReqs);
     removeManualStateForRemovedReqs(reqs);
     writeReqs(reqs);
+    queueNewReqs(currentReqs, reqs);
     json(response, 200, {
       reqs,
       replaced: forceReplace,
@@ -849,8 +915,10 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
   if (request.method === "POST" && url.pathname === "/api/reqs") {
     const body = await readBody(request) as { req?: unknown; reqs?: unknown };
     const additions = validateReqs(body.reqs ?? [body.req]);
-    const reqs = [...new Set([...readReqs(), ...additions])];
+    const currentReqs = readReqs();
+    const reqs = mergeReqLists(currentReqs, additions);
     writeReqs(reqs);
+    queueNewReqs(currentReqs, reqs);
     json(response, 201, { reqs });
     return;
   }
@@ -971,7 +1039,11 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
       return;
     }
     const body = await readBody(request) as { username?: unknown; password?: unknown };
-    await renewPortalSession(body.username, body.password);
+    try {
+      await renewPortalSession(body.username, body.password);
+    } finally {
+      scheduleInitialQueries();
+    }
     json(response, 200, { authenticated: true });
     return;
   }
@@ -1012,6 +1084,7 @@ async function main(): Promise<void> {
   });
 
   const shutdown = (): void => {
+    shuttingDown = true;
     if (nextMonitorTimer) clearTimeout(nextMonitorTimer);
     child?.kill("SIGTERM");
     server.close(() => process.exit(0));

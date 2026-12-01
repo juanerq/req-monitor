@@ -243,8 +243,14 @@ async function openReq(page: Page, req: string): Promise<void> {
   const search = page
     .getByRole("textbox")
     .or(page.locator('input[type="search"]'))
+    .filter({ visible: true })
     .first();
-  await search.waitFor({ state: "visible", timeout: 30_000 });
+  try {
+    await search.waitFor({ state: "visible", timeout: 30_000 });
+  } catch (error) {
+    await assertAuthenticated(page);
+    throw error;
+  }
   await search.fill(req);
   const searchButton = page
     .getByRole("button", { name: /^(buscar|search)$/i })

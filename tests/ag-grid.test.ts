@@ -112,6 +112,60 @@ test("typographic hierarchy and REQ details reflow across desktop, tablet and to
   }
 });
 
+test("portal accounts list saved sessions and separate adding from renewal", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    let accounts = ["first.user", "second.user"];
+    const saves: unknown[] = [];
+    const assets: Record<string, string> = { "/": "web/index.html", "/app.js": "dist/app.js",
+      "/styles.css": "web/styles.css", "/ag-grid-community.min.js": "node_modules/ag-grid-community/dist/ag-grid-community.min.js" };
+    await page.route("http://grid.local/**", (route) => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === "/api/dashboard") return route.fulfill({ json: {
+        reqs: [], results: [], monitor: { running: false }, auth: { localSessionAvailable: true, username: accounts[0], accounts },
+      } });
+      if (pathname === "/api/auth/renew") {
+        const body = route.request().postDataJSON();
+        saves.push(body);
+        accounts = [...new Set([...accounts, body.username])];
+        return route.fulfill({ json: { authenticated: true } });
+      }
+      const file = assets[pathname];
+      return file ? route.fulfill({ body: fs.readFileSync(file), contentType: pathname.endsWith(".js") ? "text/javascript" :
+        pathname.endsWith(".css") ? "text/css" : "text/html" }) : route.fulfill({ status: 404 });
+    });
+    await page.goto("http://grid.local/");
+    await page.getByRole("button", { name: "Cuentas del portal" }).click();
+    const overview = page.getByRole("dialog", { name: "Cuentas del portal" });
+    await overview.getByRole("button", { name: "Renovar sesión de second.user" }).click();
+    const editor = page.locator("#portal-account-editor");
+    const user = editor.getByLabel("Usuario");
+    const password = editor.getByLabel("Contraseña");
+    assert.equal(await user.inputValue(), "second.user");
+    assert.equal(await user.isEditable(), false);
+    assert.equal(await password.inputValue(), "");
+    await password.fill("synthetic renewal");
+    await editor.getByRole("button", { name: "Guardar sesión" }).click();
+    await editor.waitFor({ state: "hidden" });
+    assert.equal(await overview.getByText("Sesión guardada", { exact: true }).count(), 2);
+    await overview.getByRole("button", { name: "Agregar cuenta" }).click();
+    assert.equal(await user.inputValue(), "");
+    assert.equal(await user.isEditable(), true);
+    assert.equal(await password.inputValue(), "");
+    await user.fill("third.user");
+    await password.fill("synthetic addition");
+    await editor.getByRole("button", { name: "Guardar sesión" }).click();
+    await overview.getByRole("button", { name: "Renovar sesión de third.user" }).waitFor();
+    assert.deepEqual(saves, [
+      { username: "second.user", password: "synthetic renewal" },
+      { username: "third.user", password: "synthetic addition" },
+    ]);
+  } finally {
+    await browser.close();
+  }
+});
+
 test("Teams settings keep saved URLs masked and offer adding or replacing a destination", async () => {
   const browser = await chromium.launch();
   try {

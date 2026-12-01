@@ -20,6 +20,8 @@ Las sesiones nuevas se guardan por cuenta junto a `AUTH_FILE` (por defecto `play
 
 La consulta manual y el monitor prueban otra cuenta si el portal informa que la REQ no aparece o la sesión expiró. Cuando encuentran la REQ, recuerdan la cuenta para futuras consultas y descargas de sus adjuntos. Un error indeterminado, como un fallo de red, no equivale a que la REQ no exista.
 
+Al agregar REQ desde el tablero o la API, se consultan automáticamente solo las nuevas y se guardan sus datos para el tablero. Si hay otra operación en curso, esperan a que termine; si todavía no hay una sesión guardada, esperan al inicio de sesión desde **Acceso**. Esta primera consulta no envía alertas a Teams ni cambia el horario del monitoreo habitual.
+
 ## Consultar una REQ
 
 ```bash

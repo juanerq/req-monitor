@@ -409,6 +409,19 @@ code { color: var(--accent); }
 
 /* Request workspace */
 [hidden] { display: none !important; }
+
+#portal-account-list { list-style: none; padding: 0; }
+#portal-account-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 12px;
+  border-top: 1px solid var(--line);
+  padding: 12px 0;
+}
+#portal-account-list strong { overflow-wrap: anywhere; }
+#portal-account-list small { grid-row: 2; color: var(--muted); }
+#portal-account-list button { grid-column: 2; grid-row: 1 / span 2; }
 .topbar, main { width: min(1600px, 100% - 2 * var(--gutter)); }
 .topbar { align-items: center; flex-direction: row; gap: 16px; min-height: 65px; padding: 8px 0; }
 .workspace-brand { display: inline-flex; align-items: center; gap: 10px; color: var(--text); font-weight: var(--weight-semibold); white-space: nowrap; text-decoration: none; }

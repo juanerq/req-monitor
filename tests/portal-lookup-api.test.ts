@@ -39,7 +39,7 @@ test("API search uses a second portal session, keeps it for the next search, and
       }
       return;
     }
-    response.end('<form action="/search"><input type="text" name="req" aria-label="Solicitud"><button>Buscar</button></form>');
+    response.end('<input type="search" hidden><form action="/search"><input type="text" name="req" aria-label="Solicitud"><button>Buscar</button></form>');
   });
   portal.listen(0, "127.0.0.1");
   await once(portal, "listening");
