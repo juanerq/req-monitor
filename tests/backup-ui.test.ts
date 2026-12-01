@@ -55,8 +55,8 @@ async function open(page: Page, server: ReturnType<typeof fakeBackupServer>) {
   });
   await page.goto("http://grid.local/");
   await page.getByRole("button", { name: "Configuración", exact: true }).click();
-  await page.locator("#settings-backup-button").click();
-  await page.locator("#backup-dialog").waitFor();
+  await page.getByRole("tab", { name: /Copias de seguridad/ }).click();
+  await page.locator("#settings-panel-backups").waitFor();
 }
 
 test("the backups dialog shows the last success, creates copies once and reports errors", async () => {
@@ -67,8 +67,9 @@ test("the backups dialog shows the last success, creates copies once and reports
     let release!: () => void;
     server.state.runDelay = new Promise<void>((resolve) => { release = resolve; });
     await open(page, server);
-    await page.getByText("Todavía no hay una copia exitosa.").waitFor();
-    assert.equal(await page.locator("#backup-next").innerText(), "Las copias automáticas están desactivadas.");
+    await page.getByText("Aún no hay copias", { exact: true }).waitFor();
+    assert.equal(await page.locator("#backup-auto-summary").innerText(), "○ Desactivadas");
+    assert.equal(await page.locator("#backup-destination").innerText(), "Solo este servidor");
 
     const run = page.locator("#backup-run");
     await run.click();
@@ -76,7 +77,7 @@ test("the backups dialog shows the last success, creates copies once and reports
     assert.equal(await run.isDisabled(), true, "a second click cannot start another copy");
     await run.click({ force: true, trial: true }).catch(() => undefined);
     release();
-    await page.getByText(/Última copia exitosa: /).waitFor();
+    await page.waitForFunction(() => document.querySelector("#backup-last")?.textContent !== "Aún no hay copias");
     assert.equal(server.calls.filter(({ path }) => path === "/api/backups/run").length, 1);
     assert.equal(await run.getAttribute("aria-busy"), "false");
     const row = page.locator("#backup-history li").first();
@@ -94,23 +95,56 @@ test("the backups dialog shows the last success, creates copies once and reports
   }
 });
 
-test("schedule, retention and recovery key are configurable from the dialog", async () => {
+test("schedule changes stay pending until saved and are protected from being lost", async () => {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
     const server = fakeBackupServer();
     await open(page, server);
-    await page.locator("#backup-key-note").getByText(/Guardá esta clave/).waitFor();
+    const savebar = page.locator("#settings-savebar");
+    assert.equal(await savebar.isHidden(), true);
     await page.locator("#backup-auto").check();
     await page.locator("#backup-hours").selectOption("12");
     await page.locator("#backup-keep").fill("3");
-    await page.locator("#backup-settings-form").getByRole("button", { name: "Guardar" }).click();
+    await savebar.waitFor();
+    assert.match(await savebar.innerText(), /Cambios en las copias sin guardar/);
+    assert.equal(server.calls.some(({ path }) => path === "/api/backups/settings"), false, "nothing is saved before confirming");
+
+    await page.getByRole("tab", { name: /Monitoreo/ }).click();
+    assert.equal(await page.getByRole("tab", { name: /Copias de seguridad/ }).getAttribute("aria-selected"), "true", "leaving is blocked");
+    assert.match(await savebar.innerText(), /Guarda o descarta los cambios para continuar/);
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator("#settings-dialog").isVisible(), true, "Escape does not close the window with pending changes");
+    await page.getByRole("button", { name: "Descartar" }).click();
+    await savebar.waitFor({ state: "hidden" });
+    assert.equal(await page.locator("#backup-auto").isChecked(), false, "discarding restores the saved value");
+
+    await page.locator("#backup-auto").check();
+    await page.locator("#backup-hours").selectOption("12");
+    await page.locator("#backup-keep").fill("3");
+    await page.getByRole("button", { name: "Guardar cambios" }).click();
     await page.getByText("Configuración guardada.").waitFor();
     assert.deepEqual(server.calls.find(({ path }) => path === "/api/backups/settings")?.body,
       { schedule: { enabled: true, everyHours: 12 }, retention: { keep: 3 } });
-    assert.match(await page.locator("#backup-next").innerText(), /Próxima copia automática: /);
+    await savebar.waitFor({ state: "hidden" });
+    assert.match(await page.locator("#backup-next").innerText(), /Próxima: /);
+    assert.match(await page.getByRole("tab", { name: /Copias de seguridad/ }).innerText(), /Automáticas · cada 12 horas/);
+  } finally {
+    await browser.close();
+  }
+});
 
+test("the recovery key is hidden until requested and its warning clears once confirmed", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const server = fakeBackupServer();
+    server.state.key = { configured: true, acknowledged: false };
+    await open(page, server);
+    await page.locator("#backup-key-callout").waitFor();
+    await page.getByRole("button", { name: "Ver clave" }).click();
     const reveal = page.locator("#backup-key-reveal");
+    assert.equal(await page.locator("#backup-key-value").innerText(), "");
     await reveal.click();
     await page.locator("#backup-key-value").getByText("ABCD-EFGH-IJKL-MNOP-QRST-UVWX-2345-6723").waitFor();
     assert.equal(await reveal.getAttribute("aria-expanded"), "true");
@@ -119,7 +153,8 @@ test("schedule, retention and recovery key are configurable from the dialog", as
     await reveal.click();
     await page.getByRole("button", { name: "Ya la guardé" }).click();
     await page.locator("#backup-key-box").waitFor({ state: "hidden" });
-    assert.doesNotMatch(await page.locator("#backup-key-note").innerText(), /Guardá esta clave fuera/);
+    await page.locator("#backup-key-callout").waitFor({ state: "hidden" });
+    assert.doesNotMatch(await page.locator("#backup-key-note").innerText(), /Guarda esta clave fuera/);
   } finally {
     await browser.close();
   }
@@ -131,6 +166,7 @@ test("Google Drive is optional, shows the authorization code and can be disconne
     const page = await browser.newPage();
     const server = fakeBackupServer();
     await open(page, server);
+    await page.locator("#backup-drive-section > summary").click();
     assert.equal(await page.locator("#drive-status").innerText(), "No conectado");
     assert.equal(await page.locator("#drive-disconnect").isHidden(), true);
     await page.locator("#drive-client-id").fill("1234567890-abc.apps.googleusercontent.com");
@@ -146,6 +182,7 @@ test("Google Drive is optional, shows the authorization code and can be disconne
     server.state.drive.link = { status: "idle" };
     await page.locator("#backup-run").click();
     await page.getByText("Conectado: cada copia también se sube a tu Drive.").waitFor();
+    assert.equal(await page.locator("#backup-destination").innerText(), "Este servidor y Google Drive");
     assert.equal(await page.locator("#drive-connect").isHidden(), true);
     await page.locator("#drive-disconnect").click();
   } finally {
@@ -164,28 +201,31 @@ test("restoring asks for confirmation, sends it with the key and shows server er
       bytes: 2048, files: 4, remote: "error", downloadable: true, error: "No se pudo subir a Google Drive: sin conexión" });
     await open(page, server);
     assert.match(await page.locator('[data-backup-id="b0"]').innerText(), /Automática · ⚠ Solo local[\s\S]*sin conexión/);
-    await page.getByRole("button", { name: /Restaurar la copia del/ }).first().click();
-    const dialog = page.locator("#backup-restore-dialog");
-    await dialog.waitFor();
-    assert.match(await dialog.innerText(), /Se guarda una copia preventiva|Antes se guarda una copia preventiva/);
+    const trigger = page.getByRole("button", { name: /Restaurar la copia del/ }).first();
+    await trigger.click();
+    const panel = page.locator("#backup-restore-panel");
+    await panel.waitFor();
+    assert.equal(await page.locator("dialog[open]").count(), 1, "restoring opens no extra window");
+    assert.match(await panel.innerText(), /Antes se guarda una copia preventiva/);
     assert.equal(server.calls.some(({ path }) => path.endsWith("/restore")), false, "nothing is restored before confirming");
 
     server.state.failRestore = true;
-    await dialog.getByLabel(/Clave/).fill("WRONG-KEY-WRONG-KEY");
-    await dialog.getByRole("button", { name: "Restaurar", exact: true }).click();
-    await dialog.getByText("Clave incorrecta o copia dañada").waitFor();
-    assert.equal(await dialog.isVisible(), true, "a failed restore keeps the dialog open to correct the key");
+    await panel.getByLabel(/Clave/).fill("WRONG-KEY-WRONG-KEY");
+    await panel.getByRole("button", { name: "Restaurar", exact: true }).click();
+    await panel.getByText("Clave incorrecta o copia dañada").waitFor();
+    assert.equal(await panel.isVisible(), true, "a failed restore keeps the panel open to correct the key");
 
     server.state.failRestore = false;
-    await dialog.getByRole("button", { name: "Restaurar", exact: true }).click();
-    await dialog.waitFor({ state: "hidden" });
+    await panel.getByRole("button", { name: "Restaurar", exact: true }).click();
+    await panel.waitFor({ state: "hidden" });
     await page.getByText(/Restauración completa\. La copia preventiva/).waitFor();
     const restores = server.calls.filter(({ path }) => path.endsWith("/restore"));
     assert.deepEqual(restores.at(-1)?.body, { confirm: true, key: "WRONG-KEY-WRONG-KEY" });
 
-    await page.getByRole("button", { name: /Restaurar la copia del/ }).first().click();
-    await dialog.getByRole("button", { name: "Cancelar" }).click();
-    await dialog.waitFor({ state: "hidden" });
+    await trigger.click();
+    await panel.getByRole("button", { name: "Cancelar" }).click();
+    await panel.waitFor({ state: "hidden" });
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Restaurar", "focus returns to the row that opened it");
     assert.equal(server.calls.filter(({ path }) => path.endsWith("/restore")).length, restores.length);
   } finally {
     await browser.close();

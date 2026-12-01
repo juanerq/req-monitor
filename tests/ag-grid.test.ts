@@ -195,23 +195,26 @@ test("portal accounts list saved sessions and separate adding from renewal", asy
   }
 });
 
-test("Teams settings keep saved URLs masked and offer adding or replacing a destination", async () => {
+test("Teams settings list destinations masked and let you add, edit, reveal and delete them", async () => {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
-    const saves: unknown[] = [];
+    const calls: { method: string; body: unknown }[] = [];
     const savedUrl = "https://team.webhook.office.com/current?sig=mock-secret";
+    let destinations = [{ host: "team.webhook.office.com" }];
     let revealRequests = 0;
     await page.route("http://grid.local/**", (route) => {
       const pathname = new URL(route.request().url()).pathname;
       if (pathname === "/api/dashboard") return route.fulfill({ json: {
         reqs: [], results: [], monitor: { running: false }, auth: {}, schedule: { allowed: true },
-        settings: { teamsWebhook: { count: 1 } },
+        settings: { teamsWebhook: { count: destinations.length, destinations } },
       } });
       if (pathname === "/api/settings/teams-webhook") {
-        assert.equal(route.request().method(), "PUT");
-        saves.push(route.request().postDataJSON());
-        return route.fulfill({ json: { teamsWebhook: { count: 2 } } });
+        const body = route.request().postDataJSON() as { slot: number | string };
+        calls.push({ method: route.request().method(), body });
+        if (route.request().method() === "DELETE") destinations = destinations.filter((_, index) => index !== body.slot);
+        else if (body.slot === "append") destinations = [...destinations, { host: "new.webhook.office.com" }];
+        return route.fulfill({ json: { teamsWebhook: { count: destinations.length, destinations } } });
       }
       if (pathname === "/api/settings/teams-webhook/reveal") {
         assert.equal(route.request().method(), "POST");
@@ -225,40 +228,69 @@ test("Teams settings keep saved URLs masked and offer adding or replacing a dest
     });
     await page.goto("http://grid.local/");
     await page.getByRole("button", { name: "Configuración", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "Configuración del monitoreo" });
-    const input = dialog.getByLabel("URL del webhook");
-    const slot = dialog.getByLabel("Destino", { exact: true });
-    const save = dialog.getByRole("button", { name: "Guardar destino" });
+    const dialog = page.getByRole("dialog", { name: "Configuración", exact: true });
+    await dialog.getByRole("tab", { name: /Notificaciones/ }).click();
     await dialog.getByText("1 de 10 destinos configurados").waitFor();
-    assert.equal(await input.getAttribute("type"), "password");
-    const fieldStyle = (el: Element) => {
-      const css = getComputedStyle(el);
-      return [css.padding, css.backgroundColor, css.borderRadius, css.borderColor];
-    };
-    assert.deepEqual(await slot.evaluate(fieldStyle), await input.evaluate(fieldStyle));
+    assert.match(await dialog.getByRole("tab", { name: /Notificaciones/ }).innerText(), /1 destino/);
+    const row = dialog.locator('#teams-list li[data-slot="0"]');
+    assert.match(await row.innerText(), /Destino 1[\s\S]*team\.webhook\.office\.com[\s\S]*Configurado/);
+    assert.equal(await dialog.getByText(savedUrl, { exact: true }).count(), 0, "the full URL is hidden by default");
     assert.equal(revealRequests, 0);
-    await dialog.getByRole("button", { name: "Mostrar URLs completas" }).click({ timeout: 2000 });
+    await row.getByRole("button", { name: "Mostrar la URL de destino 1" }).click();
     await dialog.getByText(savedUrl, { exact: true }).waitFor();
     assert.equal(revealRequests, 1);
-    await dialog.getByRole("button", { name: "Cerrar" }).click();
-    await page.getByRole("button", { name: "Configuración", exact: true }).click();
+    await row.getByRole("button", { name: "Ocultar la URL de destino 1" }).click();
     assert.equal(await dialog.getByText(savedUrl, { exact: true }).count(), 0);
+    await row.getByRole("button", { name: "Mostrar la URL de destino 1" }).click();
+    await dialog.getByText(savedUrl, { exact: true }).waitFor();
+    await dialog.getByRole("button", { name: "Cerrar configuración" }).click();
+    await page.getByRole("button", { name: "Configuración", exact: true }).click();
+    await dialog.getByRole("tab", { name: /Notificaciones/ }).click();
+    assert.equal(await dialog.getByText(savedUrl, { exact: true }).count(), 0, "revealed URLs are hidden again after closing");
+
+    await dialog.getByRole("button", { name: "Agregar destino" }).click();
+    const input = dialog.getByLabel("URL del webhook");
+    assert.equal(await input.getAttribute("type"), "password");
+    await dialog.getByRole("button", { name: "Guardar destino" }).click();
+    await dialog.getByText("Pega la URL del webhook para guardar el destino").waitFor();
     const url = "https://team.webhook.office.com/new?sig=mock-token";
     await input.fill(url);
-    await save.click();
+    await dialog.getByRole("tab", { name: "Monitoreo" }).click({ trial: true }).catch(() => undefined);
+    await dialog.getByRole("tab", { name: /Monitoreo/ }).click();
+    await dialog.getByText("Guarda o cancela este destino para continuar").waitFor();
+    assert.equal(await dialog.getByRole("tab", { name: /Notificaciones/ }).getAttribute("aria-selected"), "true", "pending changes block leaving");
+    await dialog.getByRole("button", { name: "Guardar destino" }).click();
     await dialog.getByText("2 de 10 destinos configurados").waitFor();
-    assert.equal(await input.inputValue(), "");
-    await slot.selectOption({ label: "Reemplazar destino 1" });
+    await page.getByText("Destino de Teams guardado", { exact: true }).waitFor();
+
+    await dialog.getByRole("button", { name: "Editar destino 1" }).click();
+    await dialog.getByRole("heading", { name: "Editar destino 1" }).waitFor();
     const replacement = "https://team.webhook.office.com/replacement?sig=mock-token";
     await input.fill(replacement);
-    await save.click();
-    await page.getByText("Destino de Teams guardado", { exact: true }).waitFor();
-    await page.waitForFunction(() => document.querySelector<HTMLInputElement>("#teams-destination-url")?.value === "");
-    assert.deepEqual(saves, [{ slot: "append", url }, { slot: 0, url: replacement }]);
+    await dialog.getByRole("button", { name: "Guardar destino" }).click();
+    await dialog.locator("#teams-settings-form").waitFor({ state: "hidden" });
+
+    await dialog.getByRole("button", { name: "Eliminar destino 2" }).click();
+    await dialog.getByText("¿Eliminar este destino?").waitFor();
+    await dialog.getByRole("button", { name: "Cancelar la eliminación de destino 2" }).click();
+    assert.equal(calls.filter(({ method }) => method === "DELETE").length, 0, "nothing is deleted without confirming");
+    await dialog.getByRole("button", { name: "Eliminar destino 2" }).click();
+    await dialog.getByRole("button", { name: "Confirmar eliminación de destino 2" }).click();
+    await dialog.getByText("1 de 10 destinos configurados").waitFor();
+    assert.deepEqual(calls, [
+      { method: "PUT", body: { slot: "append", url } },
+      { method: "PUT", body: { slot: 0, url: replacement } },
+      { method: "DELETE", body: { slot: 1 } },
+    ]);
+    await dialog.getByRole("button", { name: "Eliminar destino 1" }).click();
+    await dialog.getByRole("button", { name: "Confirmar eliminación de destino 1" }).click();
+    await dialog.getByText(/Pendiente de configurar/).waitFor();
+    assert.match(await dialog.getByRole("tab", { name: /Notificaciones/ }).innerText(), /Sin configurar/);
   } finally {
     await browser.close();
   }
 });
+
 
 test("the dashboard defaults to the newest created REQ for each microservice and request type", async () => {
   const browser = await chromium.launch();
@@ -568,7 +600,7 @@ test("dashboard filters, date ordering and blocked visibility preserve monitored
     assert.equal(await gear.locator("svg").count(), 1);
     assert.equal(await gear.evaluate((button) => button.previousElementSibling?.id), "credentials-button");
     await gear.press("Enter");
-    await page.getByRole("dialog", { name: "Configuración del monitoreo" }).waitFor();
+    await page.getByRole("dialog", { name: "Configuración", exact: true }).waitFor();
     assert.equal(await lookup.isVisible(), false);
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Consulta directa" }).click();
@@ -1084,8 +1116,10 @@ test("row actions link directly to recorded Azure pull requests beside the porta
     assert.equal(await editLink.evaluate((button) => button.closest("details")?.querySelector("summary")?.textContent), "Datos de la solicitud");
     await editLink.click({ timeout: 2000 });
     const editor = page.getByRole("dialog", { name: "Editar enlace del pull request" });
-    assert.deepEqual(await page.locator("dialog").evaluateAll((dialogs) =>
+    assert.deepEqual(await page.locator("dialog:not(#settings-dialog)").evaluateAll((dialogs) =>
       [...new Set(dialogs.map((dialog) => dialog.getAttribute("closedby")))]), ["any"]);
+    assert.equal(await page.locator("#settings-dialog").getAttribute("closedby"), "closerequest",
+      "settings only closes on purpose so pending changes are never lost by a stray click");
     await page.mouse.click(2, 12);
     await editor.waitFor({ state: "hidden", timeout: 2000 });
     assert.equal(await info.isVisible(), true);

@@ -37,7 +37,7 @@ const summaryIds = (page: Page) => page.locator(".triage-strip > button:not([hid
 async function openView(page: Page) {
   await page.locator("#advanced-filters > summary").click();
   await page.getByRole("button", { name: "Personalizar filtros rápidos" }).click();
-  await page.locator("#view-dialog").waitFor();
+  await page.locator("#settings-panel-view").waitFor();
 }
 
 test("quick filters can be pinned, ordered, restored and persist; applied ones are never lost", async () => {
@@ -51,7 +51,7 @@ test("quick filters can be pinned, ordered, restored and persist; applied ones a
     await page.locator("#filter-type").fill("Type A");
     await page.getByRole("button", { name: "Quitar filtro: Tipo de REQ" }).waitFor();
     await openView(page);
-    const dialog = page.locator("#view-dialog");
+    const dialog = page.locator("#settings-dialog");
     const pin = (name: string) => dialog.getByRole("button", { name: `Fijar «${name}» en la barra principal` });
     assert.equal(await pin("Conversación").getAttribute("aria-pressed"), "true");
     assert.equal(await pin("Proyecto").getAttribute("aria-pressed"), "false");
@@ -97,7 +97,7 @@ test("summary indicators can be hidden and reordered without changing the data",
     assert.deepEqual(await summaryIds(page), ["all", "pending", "recent", "due"]);
     const count = await page.locator("#filter-count").innerText();
     await openView(page);
-    const dialog = page.locator("#view-dialog");
+    const dialog = page.locator("#settings-dialog");
     await dialog.getByRole("button", { name: "Mostrar «Plazos en riesgo» en el resumen" }).click();
     await dialog.getByRole("button", { name: "Subir Pendientes de respuesta" }).click();
     assert.deepEqual(await summaryIds(page), ["pending", "all", "recent"]);

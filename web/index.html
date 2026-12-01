@@ -20,7 +20,7 @@
       <div class="header-actions">
         <div class="account-actions">
           <button id="credentials-button" class="credentials-button" type="button" popovertarget="credentials-dialog" aria-haspopup="dialog" aria-expanded="false" aria-controls="credentials-dialog" title="Cuentas de MiAsistencia360"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3 19c.6-3.3 3-5 6-5s5.4 1.7 6 5"/><path d="M16 5.2a3 3 0 0 1 0 5.6M18 14.4c1.8.6 2.8 2.2 3 4.6"/></svg><span>Cuentas</span><svg class="icon chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
-          <button id="settings-button" class="secondary settings-button" type="button" commandfor="settings-dialog" command="show-modal" aria-label="Configuración" title="Configuración del monitoreo">
+          <button id="settings-button" class="secondary settings-button" type="button" aria-haspopup="dialog" aria-label="Configuración" title="Configuración">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2h-1a1 1 0 0 0-1 1v.2a2 2 0 0 1-1 1.7l-.4.2a2 2 0 0 1-2 0l-.2-.1a1 1 0 0 0-1.4.4l-1 1.7a1 1 0 0 0 .4 1.4l.2.1a2 2 0 0 1 1 1.7v.5a2 2 0 0 1-1 1.8l-.2.1a1 1 0 0 0-.4 1.4l1 1.7a1 1 0 0 0 1.4.4l.2-.1a2 2 0 0 1 2 0l.4.2a2 2 0 0 1 1 1.7v.2a1 1 0 0 0 1 1h2a1 1 0 0 0 1-1v-.2a2 2 0 0 1 1-1.7l.4-.2a2 2 0 0 1 2 0l.2.1a1 1 0 0 0 1.4-.4l1-1.7a1 1 0 0 0-.4-1.4l-.2-.1a2 2 0 0 1-1-1.8v-.5a2 2 0 0 1 1-1.7l.2-.1a1 1 0 0 0 .4-1.4l-1-1.7a1 1 0 0 0-1.4-.4l-.2.1a2 2 0 0 1-2 0l-.4-.2a2 2 0 0 1-1-1.7V3a1 1 0 0 0-1-1z" transform="translate(0 1.3)"/><circle cx="12" cy="12" r="3"/></svg>
           </button>
         </div>
@@ -111,7 +111,7 @@
               <option value="deadline">Plazo</option>
               <option value="activity">Última actividad</option>
             </select><button type="button" class="date-sort-button" data-date-order="date" aria-label="Ordenar por fecha elegida" title="Ordenar por fecha elegida">↓</button></div></div>
-          <div class="filter-customize"><button id="customize-view-button" class="ghost" type="button" commandfor="view-dialog" command="show-modal"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5M9 3h6l-1 6 3 3H7l3-3-1-6Z"/></svg>Personalizar filtros rápidos</button></div>
+          <div class="filter-customize"><button id="customize-view-button" class="ghost" type="button"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5M9 3h6l-1 6 3 3H7l3-3-1-6Z"/></svg>Personalizar filtros rápidos</button></div>
           </div>
           </details>
         </div>
@@ -161,49 +161,172 @@
       </form>
     </dialog>
 
-    <dialog closedby="any" id="settings-dialog" class="workspace-dialog command-panel" aria-labelledby="settings-title">
-        <header class="details-dialog-header">
-          <h2 id="settings-title">Configuración del monitoreo</h2>
-          <button class="secondary" type="button" commandfor="settings-dialog" command="close">Cerrar</button>
+    <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title" closedby="closerequest">
+      <div class="settings-shell">
+        <header class="settings-header">
+          <h2 id="settings-title">Configuración</h2>
+          <button id="settings-close" class="ghost" type="button" aria-label="Cerrar configuración" title="Cerrar"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg><span>Cerrar</span></button>
         </header>
-        <section class="command-section">
-          <h3>Vista</h3>
-          <p>Elige qué filtros rápidos e indicadores ver y en qué orden.</p>
-          <button id="settings-view-button" class="secondary" type="button" commandfor="view-dialog" command="show-modal">Personalizar vista</button>
-        </section>
-        <section class="command-section">
-          <h3>Copias de seguridad</h3>
-          <p>Protegé la lista de REQ, los resultados, la configuración y las sesiones del portal con una copia cifrada.</p>
-          <button id="settings-backup-button" class="secondary" type="button" commandfor="backup-dialog" command="show-modal">Copias de seguridad</button>
-        </section>
-        <section class="command-section">
-          <h3>Frecuencia automática</h3>
-          <p>El intervalo se aplica al monitor automático sin iniciar una revisión inmediata. Usa 0 para pausarlo.</p>
-          <form id="interval-form">
-            <label for="interval-minutes">Intervalo automático (minutos)</label>
-            <div class="inline-form"><input id="interval-minutes" name="intervalMinutes" type="number" min="0" max="1440" step="1" required>
-            <button class="primary" type="submit">Guardar</button></div>
-          </form>
-        </section>
-        <section class="command-section">
-          <h3>Horario de ejecución</h3>
-          <p class="schedule-note">Al habilitar fuera de horario, también se ejecutará el monitor automático y podrá enviar alertas a Teams.</p>
-          <button id="outside-hours-button" class="secondary outside-hours-button" type="button" aria-pressed="false" title="Permitir ejecuciones manuales y automáticas fuera del horario laboral" disabled>Habilitar fuera de horario</button>
-        </section>
-        <section class="command-section" aria-labelledby="teams-settings-title">
-          <h3 id="teams-settings-title">Notificaciones de Teams</h3>
-          <p>Las alertas se envían a todos los destinos configurados.</p>
-          <p id="teams-destination-count" role="status"></p>
-          <button id="teams-reveal" class="secondary" type="button" aria-expanded="false" aria-controls="teams-saved-urls" disabled>Mostrar URLs completas</button>
-          <ol id="teams-saved-urls" hidden></ol>
-          <form id="teams-settings-form" class="command-section" autocomplete="off">
-            <label for="teams-destination-slot">Destino</label>
-            <select id="teams-destination-slot" required disabled></select>
-            <label for="teams-destination-url">URL del webhook</label>
-            <input id="teams-destination-url" type="password" required maxlength="8192" autocomplete="off" spellcheck="false">
-            <button class="primary" type="submit" disabled>Guardar destino</button>
-          </form>
-        </section>
+        <div class="settings-body">
+          <nav class="settings-nav" aria-label="Categorías de configuración">
+            <div role="tablist" aria-orientation="vertical" id="settings-tabs">
+              <button role="tab" type="button" id="settings-tab-view" data-settings-tab="view" aria-selected="true" aria-controls="settings-panel-view" tabindex="0"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg><span class="tab-text"><span class="tab-label">Apariencia y vista</span><span class="tab-status" id="settings-status-view"></span></span></button>
+              <button role="tab" type="button" id="settings-tab-monitoring" data-settings-tab="monitoring" aria-selected="false" aria-controls="settings-panel-monitoring" tabindex="-1"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg><span class="tab-text"><span class="tab-label">Monitoreo</span><span class="tab-status" id="settings-status-monitoring"></span></span></button>
+              <button role="tab" type="button" id="settings-tab-notifications" data-settings-tab="notifications" aria-selected="false" aria-controls="settings-panel-notifications" tabindex="-1"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/></svg><span class="tab-text"><span class="tab-label">Notificaciones</span><span class="tab-status" id="settings-status-notifications"></span></span></button>
+              <button role="tab" type="button" id="settings-tab-backups" data-settings-tab="backups" aria-selected="false" aria-controls="settings-panel-backups" tabindex="-1"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/></svg><span class="tab-text"><span class="tab-label">Copias de seguridad</span><span class="tab-status" id="settings-status-backups"></span></span></button>
+            </div>
+          </nav>
+
+          <div class="settings-content" id="settings-content">
+            <section role="tabpanel" id="settings-panel-view" aria-labelledby="settings-tab-view" tabindex="-1" data-settings-panel="view">
+              <header class="panel-header"><h3>Apariencia y vista</h3><p>Elegí qué ver en la pantalla principal. Los cambios se guardan solos.</p></header>
+              <div class="settings-columns">
+                <section class="settings-card" aria-labelledby="view-filters-title">
+                  <h4 id="view-filters-title">Filtros rápidos <button type="button" class="help" data-help="help-filters" aria-expanded="false" aria-controls="help-filters" aria-label="Ayuda sobre los filtros rápidos"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/></svg></button></h4>
+                  <p id="help-filters" class="help-text" hidden>Los filtros fijados aparecen en la barra principal. Los demás siguen disponibles en «Filtros». Los filtros aplicados siempre se muestran como etiquetas.</p>
+                  <ol id="view-filter-list" class="view-list"></ol>
+                </section>
+                <section class="settings-card" aria-labelledby="view-indicators-title">
+                  <h4 id="view-indicators-title">Indicadores de resumen <button type="button" class="help" data-help="help-indicators" aria-expanded="false" aria-controls="help-indicators" aria-label="Ayuda sobre los indicadores de resumen"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/></svg></button></h4>
+                  <p id="help-indicators" class="help-text" hidden>Ocultar un indicador no cambia los datos ni el monitor.</p>
+                  <ol id="view-indicator-list" class="view-list"></ol>
+                </section>
+              </div>
+              <div class="panel-actions"><button id="view-reset" class="ghost" type="button">Restablecer valores predeterminados</button></div>
+              <p id="view-status" class="sr-only" role="status"></p>
+            </section>
+
+            <section role="tabpanel" id="settings-panel-monitoring" aria-labelledby="settings-tab-monitoring" tabindex="-1" data-settings-panel="monitoring" hidden>
+              <header class="panel-header"><h3>Monitoreo</h3><p>Cuándo y con qué frecuencia se revisan las REQ.</p></header>
+              <div class="settings-card">
+                <label class="setting-row" for="monitor-enabled">
+                  <span class="setting-text"><strong>Monitor automático</strong><small id="monitor-enabled-hint">Revisa las REQ por su cuenta.</small></span>
+                  <span class="switch"><input id="monitor-enabled" type="checkbox" role="switch" aria-describedby="monitor-enabled-hint"><span class="switch-track" aria-hidden="true"></span><span class="switch-state" aria-hidden="true"></span></span>
+                </label>
+                <div id="monitor-interval-row" class="setting-row">
+                  <span class="setting-text"><label for="interval-minutes"><strong>Frecuencia</strong></label><small id="interval-hint">Entre 1 y 1440 minutos.</small></span>
+                  <span class="unit-field"><span>Cada</span><input id="interval-minutes" name="intervalMinutes" type="number" min="1" max="1440" step="1" inputmode="numeric" aria-describedby="interval-hint interval-error"><span>min</span></span>
+                </div>
+                <p id="interval-error" class="field-error" role="alert"></p>
+              </div>
+              <fieldset class="settings-card" id="schedule-group">
+                <legend>Horario de ejecución <button type="button" class="help" data-help="help-schedule" aria-expanded="false" aria-controls="help-schedule" aria-label="Ayuda sobre el horario de ejecución"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/></svg></button></legend>
+                <p id="help-schedule" class="help-text" hidden>El horario laboral es de lunes a viernes, 08:00–12:00 y 14:00–18:00 (Bogotá), excepto festivos. Fuera de horario el monitor automático también se ejecuta y puede enviar alertas a Teams.</p>
+                <label class="choice"><input type="radio" name="schedule" value="business"><span><strong>Solo en horario laboral</strong><small>Se ejecuta únicamente en el horario habitual.</small></span></label>
+                <label class="choice"><input type="radio" name="schedule" value="any"><span><strong>En cualquier horario</strong><small>Permite ejecuciones automáticas y manuales a toda hora.</small></span></label>
+              </fieldset>
+            </section>
+
+            <section role="tabpanel" id="settings-panel-notifications" aria-labelledby="settings-tab-notifications" tabindex="-1" data-settings-panel="notifications" hidden>
+              <header class="panel-header"><h3>Notificaciones</h3><p>Las alertas de Microsoft Teams se envían a todos los destinos configurados.</p></header>
+              <div class="settings-card">
+                <div class="card-head">
+                  <div><h4>Destinos de Teams</h4><p id="teams-destination-count" class="card-sub" role="status"></p></div>
+                  <button id="teams-add" class="secondary" type="button"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Agregar destino</button>
+                </div>
+                <p id="teams-empty" class="empty-state" hidden>⚠ Pendiente de configurar: sin destinos, las alertas no se envían.</p>
+                <ul id="teams-list" class="destination-list"></ul>
+                <form id="teams-settings-form" class="destination-form" autocomplete="off" hidden>
+                  <h4 id="teams-form-title" tabindex="-1">Agregar destino</h4>
+                  <label for="teams-destination-url">URL del webhook</label>
+                  <input id="teams-destination-url" type="password" maxlength="8192" autocomplete="off" spellcheck="false" aria-describedby="teams-url-hint teams-form-error">
+                  <small id="teams-url-hint">Pegá la URL de un webhook de Teams o Workflows. No se vuelve a mostrar completa salvo que lo pidas.</small>
+                  <p id="teams-form-error" class="field-error" role="alert"></p>
+                  <div class="panel-actions"><button id="teams-cancel" class="ghost" type="button">Cancelar</button><button id="teams-save" class="primary" type="submit">Guardar destino</button></div>
+                </form>
+              </div>
+            </section>
+
+            <section role="tabpanel" id="settings-panel-backups" aria-labelledby="settings-tab-backups" tabindex="-1" data-settings-panel="backups" hidden>
+              <header class="panel-header"><h3>Copias de seguridad</h3><p>Copias cifradas de la lista de REQ, los resultados, la configuración y las sesiones.</p></header>
+              <div class="summary-grid">
+                <div class="summary-item"><span class="summary-label">Última copia exitosa</span><strong id="backup-last">Cargando…</strong></div>
+                <div class="summary-item"><span class="summary-label">Copias automáticas</span><strong id="backup-auto-summary">—</strong><small id="backup-next"></small></div>
+                <div class="summary-item"><span class="summary-label">Destino</span><strong id="backup-destination">—</strong></div>
+              </div>
+              <div class="panel-actions start"><button id="backup-run" class="primary" type="button">Crear copia ahora</button></div>
+              <p id="backup-key-callout" class="callout" hidden>⚠ Todavía no confirmaste que guardaste tu clave de recuperación. <button id="backup-key-open" class="link-button" type="button">Ver clave</button></p>
+              <section class="settings-card" aria-labelledby="backup-auto-title">
+                <h4 id="backup-auto-title">Programación</h4>
+                <label class="setting-row" for="backup-auto">
+                  <span class="setting-text"><strong>Copias automáticas</strong><small>Se crean solas con la frecuencia elegida.</small></span>
+                  <span class="switch"><input id="backup-auto" type="checkbox" role="switch"><span class="switch-track" aria-hidden="true"></span><span class="switch-state" aria-hidden="true"></span></span>
+                </label>
+                <div class="setting-row"><label class="setting-text" for="backup-hours"><strong>Frecuencia</strong></label><select id="backup-hours"></select></div>
+                <div class="setting-row"><span class="setting-text"><label for="backup-keep"><strong>Copias que se conservan</strong></label><small>Las más antiguas se eliminan solas.</small></span><span class="unit-field"><input id="backup-keep" type="number" min="1" max="100" step="1" required><span>copias</span></span></div>
+              </section>
+              <section class="settings-card" aria-labelledby="backup-history-title">
+                <h4 id="backup-history-title">Historial</h4>
+                <ol id="backup-history" class="backup-history"></ol>
+                <div id="backup-restore-panel" class="inline-confirm" hidden role="group" aria-labelledby="backup-restore-title">
+                  <h4 id="backup-restore-title" tabindex="-1">Restaurar copia</h4>
+                  <p id="backup-restore-summary"></p>
+                  <p class="card-sub">Reemplaza los datos actuales. Antes se guarda una copia preventiva para poder deshacerlo.</p>
+                  <label for="backup-restore-key">Clave (solo si la copia es de otro servidor)</label>
+                  <input id="backup-restore-key" type="password" autocomplete="off" spellcheck="false">
+                  <p id="backup-restore-error" class="field-error" role="alert"></p>
+                  <div class="panel-actions"><button id="backup-restore-cancel" class="ghost" type="button">Cancelar</button><button id="backup-restore-confirm" class="primary" type="button">Restaurar</button></div>
+                </div>
+              </section>
+              <details class="settings-card disclosure" id="backup-drive-section">
+                <summary><span>Google Drive <span class="backup-optional">(opcional)</span></span><span id="drive-summary" class="disclosure-status"></span></summary>
+                <p id="drive-status" role="status">No conectado</p>
+                <details class="backup-help">
+                  <summary>Cómo obtener el ID y el secreto</summary>
+                  <ol>
+                    <li>En <strong>console.cloud.google.com</strong> creá un proyecto y activá <strong>Google Drive API</strong>.</li>
+                    <li>En <strong>Pantalla de consentimiento de OAuth</strong> elegí «Externo» y <strong>publicala en producción</strong>; en modo de prueba el acceso vence a los 7 días.</li>
+                    <li>En <strong>Credenciales</strong> creá un <strong>ID de cliente de OAuth</strong> de tipo «TV y dispositivos de entrada limitada».</li>
+                    <li>Pegá abajo el ID y el secreto, y pulsá «Conectar». La aplicación solo verá la carpeta que ella misma crea.</li>
+                  </ol>
+                </details>
+                <form id="drive-client-form" class="backup-form" autocomplete="off">
+                  <label for="drive-client-id">ID de cliente</label>
+                  <input id="drive-client-id" maxlength="200" spellcheck="false" autocomplete="off" required>
+                  <label for="drive-client-secret">Secreto del cliente</label>
+                  <input id="drive-client-secret" type="password" maxlength="200" spellcheck="false" autocomplete="off">
+                  <div class="panel-actions">
+                    <button id="drive-save" class="secondary" type="submit">Guardar</button>
+                    <button id="drive-connect" class="primary" type="button">Conectar</button>
+                    <button id="drive-disconnect" class="secondary" type="button" hidden>Desconectar</button>
+                  </div>
+                </form>
+                <div id="drive-code" class="backup-code" hidden role="status">
+                  <p>Abrí <a id="drive-code-link" target="_blank" rel="noopener noreferrer">la página de Google</a> e ingresá este código:</p>
+                  <code id="drive-code-value"></code>
+                </div>
+              </details>
+              <details class="settings-card disclosure" id="backup-key-section">
+                <summary><span>Clave de recuperación</span><span id="backup-key-summary" class="disclosure-status"></span></summary>
+                <p id="backup-key-note">Las copias están cifradas. Sin esta clave no se puede abrir ninguna: guardala fuera de este servidor.</p>
+                <div class="panel-actions start"><button id="backup-key-reveal" class="secondary" type="button" aria-expanded="false" aria-controls="backup-key-box">Mostrar clave</button></div>
+                <div id="backup-key-box" hidden>
+                  <code id="backup-key-value"></code>
+                  <button id="backup-key-ack" class="secondary" type="button">Ya la guardé</button>
+                </div>
+              </details>
+              <details class="settings-card disclosure" id="backup-import-section">
+                <summary><span>Usar un archivo de copia</span></summary>
+                <p class="card-sub">Para recuperar un servidor nuevo, subí el archivo descargado y escribí su clave. Se verifica antes de agregarlo al historial.</p>
+                <form id="backup-import-form" class="backup-form">
+                  <label for="backup-file">Archivo (.rmbk)</label>
+                  <input id="backup-file" type="file" accept=".rmbk" required>
+                  <label for="backup-import-key">Clave de recuperación</label>
+                  <input id="backup-import-key" type="password" autocomplete="off" spellcheck="false" required>
+                  <div class="panel-actions"><button class="secondary" type="submit">Verificar y agregar</button></div>
+                </form>
+              </details>
+              <p id="backup-message" class="backup-message" role="status"></p>
+            </section>
+
+            <div id="settings-savebar" class="settings-savebar" hidden>
+              <p id="settings-savebar-text" role="status"></p>
+              <button id="settings-discard" class="ghost" type="button">Descartar</button>
+              <button id="settings-save" class="primary" type="button">Guardar cambios</button>
+            </div>
+          </div>
+        </div>
+      </div>
     </dialog>
 
     <dialog closedby="any" id="lookup-dialog" class="workspace-dialog command-panel" aria-labelledby="lookup-title">
@@ -378,122 +501,6 @@ usuario de red:   46075453</pre>
       <ul id="portal-account-list" aria-label="Cuentas de MiAsistencia360"></ul>
       <button id="portal-account-add" class="secondary" type="button"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Agregar cuenta</button>
     </div>
-
-    <dialog closedby="any" id="view-dialog" class="workspace-dialog command-panel" aria-labelledby="view-title">
-      <header class="details-dialog-header">
-        <h2 id="view-title">Personalizar vista</h2>
-        <button class="secondary" type="button" commandfor="view-dialog" command="close">Cerrar</button>
-      </header>
-      <section class="command-section" aria-labelledby="view-filters-title">
-        <h3 id="view-filters-title">Filtros rápidos</h3>
-        <p>Los filtros fijados aparecen en la barra principal. Los demás siguen disponibles en Filtros avanzados.</p>
-        <ol id="view-filter-list" class="view-list"></ol>
-      </section>
-      <section class="command-section" aria-labelledby="view-indicators-title">
-        <h3 id="view-indicators-title">Indicadores de resumen</h3>
-        <p>Ocultar un indicador no cambia los datos ni el monitor.</p>
-        <ol id="view-indicator-list" class="view-list"></ol>
-      </section>
-      <div class="dialog-actions">
-        <button id="view-reset" class="secondary" type="button">Restablecer valores predeterminados</button>
-      </div>
-      <p id="view-status" class="sr-only" role="status"></p>
-    </dialog>
-
-    <dialog closedby="any" id="backup-dialog" class="workspace-dialog command-panel" aria-labelledby="backup-title">
-      <header class="details-dialog-header">
-        <h2 id="backup-title">Copias de seguridad</h2>
-        <button class="secondary" type="button" commandfor="backup-dialog" command="close">Cerrar</button>
-      </header>
-      <section class="command-section" aria-labelledby="backup-now-title">
-        <h3 id="backup-now-title">Estado</h3>
-        <p id="backup-last">Cargando…</p>
-        <p id="backup-next" class="backup-note"></p>
-        <div class="dialog-actions backup-start"><button id="backup-run" class="primary" type="button">Crear copia ahora</button></div>
-      </section>
-      <section class="command-section" aria-labelledby="backup-auto-title">
-        <h3 id="backup-auto-title">Copias automáticas</h3>
-        <form id="backup-settings-form" class="backup-form">
-          <label class="check-row"><input id="backup-auto" type="checkbox"> Crear copias automáticamente</label>
-          <label for="backup-hours">Frecuencia</label>
-          <select id="backup-hours"></select>
-          <label for="backup-keep">Copias que se conservan</label>
-          <input id="backup-keep" type="number" min="1" max="100" step="1" required>
-          <p class="backup-note">Las más antiguas se eliminan solas. Antes de restaurar se guardan hasta 3 copias preventivas aparte.</p>
-          <div class="dialog-actions"><button class="primary" type="submit">Guardar</button></div>
-        </form>
-      </section>
-      <section class="command-section" aria-labelledby="backup-key-title">
-        <h3 id="backup-key-title">Clave de recuperación</h3>
-        <p id="backup-key-note">Las copias están cifradas. Sin esta clave no se puede abrir ninguna: guardala fuera de este servidor.</p>
-        <div class="dialog-actions backup-key-actions">
-          <button id="backup-key-reveal" class="secondary" type="button" aria-expanded="false" aria-controls="backup-key-box">Mostrar clave</button>
-        </div>
-        <div id="backup-key-box" hidden>
-          <code id="backup-key-value"></code>
-          <button id="backup-key-ack" class="secondary" type="button">Ya la guardé</button>
-        </div>
-      </section>
-      <section class="command-section" aria-labelledby="backup-drive-title">
-        <h3 id="backup-drive-title">Google Drive <span class="backup-optional">(opcional)</span></h3>
-        <p id="drive-status" role="status">No conectado</p>
-        <details class="backup-help">
-          <summary>Cómo obtener el ID y el secreto</summary>
-          <ol>
-            <li>En <strong>console.cloud.google.com</strong> creá un proyecto y activá <strong>Google Drive API</strong>.</li>
-            <li>En <strong>Pantalla de consentimiento de OAuth</strong> elegí «Externo» y <strong>publicala en producción</strong>; en modo de prueba el acceso vence a los 7 días.</li>
-            <li>En <strong>Credenciales</strong> creá un <strong>ID de cliente de OAuth</strong> de tipo «TV y dispositivos de entrada limitada».</li>
-            <li>Pegá abajo el ID y el secreto, y pulsá «Conectar». La aplicación solo verá la carpeta que ella misma crea.</li>
-          </ol>
-        </details>
-        <form id="drive-client-form" class="backup-form" autocomplete="off">
-          <label for="drive-client-id">ID de cliente</label>
-          <input id="drive-client-id" maxlength="200" spellcheck="false" autocomplete="off" required>
-          <label for="drive-client-secret">Secreto del cliente</label>
-          <input id="drive-client-secret" type="password" maxlength="200" spellcheck="false" autocomplete="off">
-          <div class="dialog-actions">
-            <button id="drive-save" class="secondary" type="submit">Guardar</button>
-            <button id="drive-connect" class="primary" type="button">Conectar</button>
-            <button id="drive-disconnect" class="secondary" type="button" hidden>Desconectar</button>
-          </div>
-        </form>
-        <div id="drive-code" class="backup-code" hidden role="status">
-          <p>Abrí <a id="drive-code-link" target="_blank" rel="noopener noreferrer">la página de Google</a> e ingresá este código:</p>
-          <code id="drive-code-value"></code>
-        </div>
-      </section>
-      <section class="command-section" aria-labelledby="backup-history-title">
-        <h3 id="backup-history-title">Historial</h3>
-        <ol id="backup-history" class="backup-history"></ol>
-      </section>
-      <section class="command-section" aria-labelledby="backup-import-title">
-        <h3 id="backup-import-title">Usar un archivo de copia</h3>
-        <p>Para recuperar un servidor nuevo, subí el archivo descargado y escribí su clave. Se verifica antes de agregarlo al historial.</p>
-        <form id="backup-import-form" class="backup-form">
-          <label for="backup-file">Archivo (.rmbk)</label>
-          <input id="backup-file" type="file" accept=".rmbk" required>
-          <label for="backup-import-key">Clave de recuperación</label>
-          <input id="backup-import-key" type="password" autocomplete="off" spellcheck="false" required>
-          <div class="dialog-actions"><button class="secondary" type="submit">Verificar y agregar</button></div>
-        </form>
-      </section>
-      <p id="backup-message" class="backup-message" role="status"></p>
-    </dialog>
-
-    <dialog closedby="any" id="backup-restore-dialog" aria-labelledby="backup-restore-title">
-      <form id="backup-restore-form" method="dialog">
-        <h2 id="backup-restore-title">Restaurar copia</h2>
-        <p id="backup-restore-summary"></p>
-        <p>Reemplaza la lista de REQ, los resultados, la configuración y las sesiones actuales. Antes se guarda una copia preventiva para poder deshacerlo.</p>
-        <label for="backup-restore-key">Clave (solo si la copia es de otro servidor)</label>
-        <input id="backup-restore-key" type="password" autocomplete="off" spellcheck="false">
-        <p id="backup-restore-error" class="backup-message" role="alert"></p>
-        <div class="dialog-actions">
-          <button id="backup-restore-cancel" class="secondary" type="button">Cancelar</button>
-          <button id="backup-restore-confirm" class="primary" type="submit">Restaurar</button>
-        </div>
-      </form>
-    </dialog>
 
     <dialog closedby="any" id="portal-account-editor" aria-labelledby="portal-account-editor-title">
       <form id="credentials-form">

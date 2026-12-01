@@ -56,7 +56,7 @@ test("add-monitor form submits pasted REQs together and preserves the single-REQ
   const source = frontendSource();
   const loading = source.slice(source.indexOf("function setLoading("), source.indexOf("function statusClass("));
   const helpers = source.slice(source.indexOf("function normalizeReq("), source.indexOf("function fileType("));
-  const handler = source.slice(source.indexOf('elements.addForm.addEventListener("submit"'), source.indexOf("const teamsForm ="));
+  const handler = source.slice(source.indexOf('elements.addForm.addEventListener("submit"'), source.indexOf('elements.queryForm.addEventListener("submit"'));
   const input = { value: "REQ101, req102\nREQ101; REQ103" };
   const calls: { method: string; body: string }[] = [];
   const urls: string[] = [];

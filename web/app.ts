@@ -94,9 +94,6 @@ const elements = {
   selectionCount: document.querySelector("#selection-count"),
   selectionBar: document.querySelector("#selection-bar"),
   clearSelection: document.querySelector("#clear-selection-button"),
-  outsideHours: document.querySelector("#outside-hours-button"),
-  intervalForm: document.querySelector("#interval-form"),
-  intervalInput: document.querySelector("#interval-minutes"),
   addForm: document.querySelector("#add-form"),
   queryForm: document.querySelector("#query-form"),
   queryResult: document.querySelector("#query-result"),
@@ -446,7 +443,6 @@ function updateMonitor(monitor, schedule, progress, reqs) {
   const timeElement = document.querySelector("#monitor-time");
   const timeLabel = monitorTime ? `${monitorTime} · ${lastReview}` : lastReview;
   if (timeElement.textContent !== timeLabel) timeElement.textContent = timeLabel;
-  elements.outsideHours.disabled = busy || state.outsideHoursSaving;
   updateRunSelection();
   elements.queryForm.querySelector("button").disabled = busy || Boolean(state.queryPendingReq);
 }
@@ -1387,18 +1383,15 @@ function toggleDetails(button) {
   elements.detailsDialog.showModal();
 }
 
+/** Set once the settings panels exist, so rendering the table never depends on them. */
+let settingsRenderHook: ((data: DashboardPayload) => void) | null = null;
+
 function renderDashboard(data: DashboardPayload) {
   if (reviewDateFollowsToday) elements.tableFilters.reviewedDate.value = colombiaDate(Date.now());
   state.dashboard = data;
   renderAuthStatus(data.auth);
   updateMonitor(data.monitor, data.schedule, data.progress, data.reqs);
-  const outsideHoursEnabled = data.settings?.allowOutsideHoursRuns === true;
-  elements.outsideHours.setAttribute("aria-pressed", String(outsideHoursEnabled));
-  elements.outsideHours.textContent = outsideHoursEnabled ? "Restringir a horario laboral" : "Habilitar fuera de horario";
-  if (elements.intervalInput && document.activeElement !== elements.intervalInput) {
-    elements.intervalInput.value = String(data.settings?.intervalMinutes ?? data.schedule?.intervalMinutes ?? 15);
-  }
-  if (data.settings?.teamsWebhook) renderTeamsDestinations(data.settings.teamsWebhook.count);
+  settingsRenderHook?.(data);
   renderRows(data.reqs, data.results, data.progress, data.monitor);
   updateProgressPolling(Boolean(data.monitor?.running));
   const monitor = data.monitor;
@@ -1934,119 +1927,6 @@ elements.addForm.addEventListener("submit", async (event) => {
   finally { button.disabled = false; setLoading(button, false); }
 });
 
-const teamsForm = document.querySelector("#teams-settings-form") as HTMLFormElement;
-const teamsSlot = document.querySelector("#teams-destination-slot") as HTMLSelectElement;
-const teamsInput = document.querySelector("#teams-destination-url") as HTMLInputElement;
-const teamsSave = teamsForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-const teamsCount = document.querySelector("#teams-destination-count");
-let renderedTeamsCount = -1;
-
-const teamsReveal = document.querySelector("#teams-reveal") as HTMLButtonElement;
-const teamsSavedUrls = document.querySelector("#teams-saved-urls") as HTMLOListElement;
-let teamsRevealRequest: AbortController | undefined;
-
-function hideTeamsUrls() {
-  teamsRevealRequest?.abort();
-  teamsRevealRequest = undefined;
-  teamsSavedUrls.replaceChildren();
-  teamsSavedUrls.hidden = true;
-  teamsReveal.setAttribute("aria-expanded", "false");
-  teamsReveal.textContent = "Mostrar URLs completas";
-  teamsReveal.disabled = renderedTeamsCount < 1;
-}
-
-teamsReveal.addEventListener("click", async () => {
-  if (!teamsSavedUrls.hidden) return hideTeamsUrls();
-  const request = new AbortController();
-  teamsRevealRequest = request;
-  teamsReveal.disabled = true;
-  try {
-    const response = await fetch("/api/settings/teams-webhook/reveal", {
-      method: "POST", cache: "no-store", signal: request.signal,
-    });
-    if (!response.ok) throw new Error("No se pudieron mostrar las URLs de Teams");
-    const { urls } = await response.json() as { urls: string[] };
-    if (teamsRevealRequest !== request || !teamsForm.closest("dialog")?.open) return;
-    for (const url of urls) {
-      const item = document.createElement("li");
-      item.textContent = url;
-      teamsSavedUrls.append(item);
-    }
-    teamsSavedUrls.hidden = false;
-    teamsReveal.setAttribute("aria-expanded", "true");
-    teamsReveal.textContent = "Ocultar URLs";
-  } catch {
-    if (!request.signal.aborted) toast("No se pudieron mostrar las URLs de Teams");
-  } finally {
-    if (teamsRevealRequest === request) {
-      teamsRevealRequest = undefined;
-      teamsReveal.disabled = renderedTeamsCount < 1;
-    }
-  }
-});
-
-function renderTeamsDestinations(count: number) {
-  if (count === renderedTeamsCount) return;
-  renderedTeamsCount = count;
-  hideTeamsUrls();
-  teamsCount.textContent = `${count} de 10 destinos configurados`;
-  teamsSlot.replaceChildren(...Array.from({ length: count }, (_, index) =>
-    new Option(`Reemplazar destino ${index + 1}`, String(index))));
-  if (count < 10) {
-    teamsSlot.add(new Option("Agregar destino", "append"));
-    teamsSlot.value = "append";
-  }
-  teamsSlot.disabled = false;
-  teamsSave.disabled = false;
-}
-
-teamsForm.closest("dialog")?.addEventListener("close", () => {
-  teamsInput.value = "";
-  hideTeamsUrls();
-});
-teamsForm.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  if (teamsSave.disabled) return;
-  const slot = teamsSlot.value === "append" ? "append" : Number(teamsSlot.value);
-  teamsSave.disabled = true;
-  try {
-    const { teamsWebhook } = await api<{ teamsWebhook: { count: number } }>("/api/settings/teams-webhook", {
-      method: "PUT",
-      body: JSON.stringify({ slot, url: teamsInput.value }),
-    });
-    teamsInput.value = "";
-    hideTeamsUrls();
-    renderTeamsDestinations(teamsWebhook.count);
-    toast("Destino de Teams guardado");
-  } catch (error) {
-    toast(errorMessage(error));
-  } finally {
-    teamsSave.disabled = false;
-  }
-});
-
-elements.intervalForm?.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const value = Number(elements.intervalInput.value);
-  if (!Number.isInteger(value) || value < 0 || value > 1440) {
-    toast("El intervalo debe ser un número entero entre 0 y 1440 minutos");
-    return;
-  }
-  const button = elements.intervalForm.querySelector('button[type="submit"]');
-  button.disabled = true;
-  setLoading(button, true);
-  try {
-    await api("/api/settings/interval", { method: "PUT", body: JSON.stringify({ intervalMinutes: value }) });
-    await loadDashboard(true);
-    toast(value === 0 ? "Monitor automático pausado" : `Intervalo automático: ${value} minutos`);
-  } catch (error) {
-    toast(errorMessage(error));
-  } finally {
-    button.disabled = false;
-    setLoading(button, false);
-  }
-});
-
 elements.queryForm.addEventListener("submit", (event) => {
   event.preventDefault();
   queryReq(normalizeReq(document.querySelector("#query-req").value));
@@ -2153,24 +2033,6 @@ elements.clearSelection.addEventListener("click", () => {
   elements.runAll.focus();
 });
 
-const viewDialog = document.querySelector("#view-dialog");
-for (const [kind, selector] of [["filter", "#view-filter-list"], ["indicator", "#view-indicator-list"]] as const) {
-  document.querySelector(selector).addEventListener("click", (event) => {
-    const button = event.target.closest("[data-view-action]");
-    const id = button?.closest("[data-view-id]")?.dataset.viewId;
-    if (button && id && !button.disabled) changeView(kind, id, button.dataset.viewAction);
-  });
-}
-document.querySelector("#view-reset").addEventListener("click", () => {
-  resetViewPrefs();
-  applyViewLayout();
-  applyIndicatorLayout();
-  renderViewDialog();
-  document.querySelector("#view-status").textContent = "Vista restablecida a los valores predeterminados";
-  document.querySelector("#view-reset").focus();
-});
-viewDialog.addEventListener("toggle", (event) => { if (event.newState === "open") renderViewDialog(); });
-viewDialog.addEventListener("beforetoggle", (event) => { if (event.newState === "open") renderViewDialog(); });
 elements.clearFilters.addEventListener("click", clearTableFilters);
 narrowGrid?.addEventListener("change", ({ matches }) => {
   gridApi?.setColumnsVisible(secondaryGridColumns, !matches);
@@ -2309,90 +2171,563 @@ for (const button of dateSortButtons) button.addEventListener("click", () => {
 });
 updateDateSortButtons();
 
-elements.outsideHours.addEventListener("click", async () => {
-  if (state.outsideHoursSaving) return;
-  const enabled = elements.outsideHours.getAttribute("aria-pressed") === "true";
-  state.outsideHoursSaving = true;
-  elements.outsideHours.disabled = true;
-  setLoading(elements.outsideHours, true);
+// --- Settings: categories with their own panels, pending changes and a guard against losing them. ---
+type SettingsPanel = {
+  dirty(): boolean;
+  /** Returns true when everything was saved. */
+  save(): Promise<boolean>;
+  discard(): void;
+  saveLabel?: string;
+  dirtyText?: string;
+  /** Panels with their own buttons hide the shared save bar and explain a blocked exit themselves. */
+  ownControls?: boolean;
+  block?(): void;
+  open?(): void;
+  leave?(): void;
+};
+
+const settingsDialog = document.querySelector("#settings-dialog") as HTMLDialogElement;
+const settingsTabs = [...document.querySelectorAll("[data-settings-tab]")];
+const settingsSavebar = document.querySelector("#settings-savebar") as HTMLElement;
+const settingsSavebarText = document.querySelector("#settings-savebar-text") as HTMLElement;
+const settingsSave = document.querySelector("#settings-save") as HTMLButtonElement;
+const settingsPanels: Record<string, SettingsPanel> = {};
+let activeSettingsTab = "view";
+
+function registerSettingsPanel(id: string, panel: SettingsPanel) {
+  settingsPanels[id] = panel;
+}
+
+function updateSavebar() {
+  const panel = settingsPanels[activeSettingsTab];
+  const dirty = Boolean(panel?.dirty());
+  settingsSavebar.hidden = !dirty || Boolean(panel?.ownControls);
+  settingsSavebar.classList.remove("attention");
+  settingsSavebarText.textContent = dirty ? `● ${panel.dirtyText ?? "Tienes cambios sin guardar"}` : "";
+  settingsSave.textContent = panel?.saveLabel ?? "Guardar cambios";
+  for (const tab of settingsTabs) tab.dataset.dirty = String(dirty && tab.dataset.settingsTab === activeSettingsTab);
+}
+
+/** Leaving with pending changes is blocked and the way to resolve them is pointed out. */
+function canLeaveSettings(): boolean {
+  const panel = settingsPanels[activeSettingsTab];
+  if (!panel?.dirty()) return true;
+  if (panel.block) panel.block();
+  else {
+    settingsSavebar.hidden = false;
+    settingsSavebar.classList.add("attention");
+    settingsSavebarText.textContent = "⚠ Guarda o descarta los cambios para continuar";
+    settingsSave.focus();
+  }
+  return false;
+}
+
+function selectSettingsTab(id: string): boolean {
+  if (!settingsTabs.some((tab) => tab.dataset.settingsTab === id)) id = "view";
+  if (id !== activeSettingsTab && !canLeaveSettings()) return false;
+  if (id !== activeSettingsTab) settingsPanels[activeSettingsTab]?.leave?.();
+  activeSettingsTab = id;
+  for (const tab of settingsTabs) {
+    const selected = tab.dataset.settingsTab === id;
+    tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    const panel = document.querySelector(`[data-settings-panel="${tab.dataset.settingsTab}"]`);
+    if (panel) panel.hidden = !selected;
+  }
+  document.querySelector("#settings-content").scrollTop = 0;
+  settingsPanels[id]?.open?.();
+  updateSavebar();
+  return true;
+}
+
+function openSettings(tab?: string) {
+  if (!settingsDialog.open) settingsDialog.showModal();
+  selectSettingsTab(tab ?? activeSettingsTab);
+  void loadBackups();
+  settingsTabs.find((candidate) => candidate.getAttribute("aria-selected") === "true")?.focus();
+}
+
+function closeSettings() {
+  if (canLeaveSettings()) settingsDialog.close();
+}
+
+function refreshSettingsStatus() {
+  const set = (id: string, text: string) => { document.querySelector(`#settings-status-${id}`).textContent = text; };
+  set("view", `${viewPrefs.pinnedFilters.length} filtros fijados`);
+  if (monitoringSaved.known) {
+    set("monitoring", monitoringSaved.enabled
+      ? `● Activo · cada ${monitoringSaved.interval} min · ${monitoringSaved.outside ? "cualquier horario" : "horario laboral"}`
+      : "○ Pausado");
+  }
+  if (teamsState.known) set("notifications", teamsState.count ? `● ${teamsState.count} ${teamsState.count === 1 ? "destino" : "destinos"}` : "⚠ Sin configurar");
+  if (backupData) {
+    set("backups", backupData.settings.schedule.enabled
+      ? `● Automáticas · ${backupFrequencyLabel(backupData.settings.schedule.everyHours).toLowerCase()}` : "○ Solo manuales");
+  }
+}
+
+for (const tab of settingsTabs) {
+  tab.addEventListener("click", () => {
+    if (selectSettingsTab(tab.dataset.settingsTab!)) tab.focus();
+  });
+}
+document.querySelector("#settings-tabs").addEventListener("keydown", (event: KeyboardEvent) => {
+  const keys = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 } as Record<string, number>;
+  const current = settingsTabs.indexOf(document.activeElement as HTMLElement);
+  if (current < 0 || (!(event.key in keys) && event.key !== "Home" && event.key !== "End")) return;
+  event.preventDefault();
+  const next = event.key === "Home" ? 0 : event.key === "End" ? settingsTabs.length - 1
+    : (current + keys[event.key] + settingsTabs.length) % settingsTabs.length;
+  if (selectSettingsTab(settingsTabs[next].dataset.settingsTab!)) settingsTabs[next].focus();
+});
+
+document.querySelector("#settings-button").addEventListener("click", () => openSettings());
+document.querySelector("#customize-view-button").addEventListener("click", () => openSettings("view"));
+document.querySelector("#settings-close").addEventListener("click", closeSettings);
+settingsDialog.addEventListener("cancel", (event) => { if (!canLeaveSettings()) event.preventDefault(); });
+settingsDialog.addEventListener("close", () => {
+  // A second Escape can still close the dialog; whatever was not saved is dropped, never half-applied.
+  for (const panel of Object.values(settingsPanels)) {
+    if (panel.dirty()) panel.discard();
+    panel.leave?.();
+  }
+  for (const help of settingsDialog.querySelectorAll(".help-text") as NodeListOf<HTMLElement>) help.hidden = true;
+  for (const button of settingsDialog.querySelectorAll("button.help")) button.setAttribute("aria-expanded", "false");
+  updateSavebar();
+  document.querySelector("#settings-button").focus();
+});
+document.querySelector("#settings-discard").addEventListener("click", () => {
+  settingsPanels[activeSettingsTab]?.discard();
+  updateSavebar();
+});
+settingsSave.addEventListener("click", async () => {
+  const panel = settingsPanels[activeSettingsTab];
+  if (!panel || settingsSave.getAttribute("aria-busy") === "true") return;
+  setLoading(settingsSave, true);
+  settingsSave.disabled = true;
   try {
-    const saved = await api<{ allowOutsideHoursRuns: boolean }>("/api/settings/outside-hours", {
-      method: "PUT", body: JSON.stringify({ allowOutsideHoursRuns: !enabled }),
-    });
-    elements.outsideHours.setAttribute("aria-pressed", String(saved.allowOutsideHoursRuns));
-    elements.outsideHours.textContent = saved.allowOutsideHoursRuns ? "Restringir a horario laboral" : "Habilitar fuera de horario";
-    await loadDashboard();
-    toast(enabled ? "Monitor restringido a horario laboral" : "Monitor habilitado fuera de horario (manual y automático)");
-  } catch (error) {
-    toast(errorMessage(error));
+    await panel.save();
   } finally {
-    state.outsideHoursSaving = false;
-    elements.outsideHours.disabled = Boolean(state.dashboard?.monitor?.activeTask);
-    setLoading(elements.outsideHours, false);
+    setLoading(settingsSave, false);
+    settingsSave.disabled = false;
+    updateSavebar();
   }
 });
 
-// --- Backups: manual and automatic copies, Google Drive link and guided restore. ---
+// Help icons show their explanation in place, so nothing extra opens on top of the settings.
+settingsDialog.addEventListener("click", (event: MouseEvent) => {
+  const button = (event.target as HTMLElement).closest("button.help") as HTMLButtonElement | null;
+  if (!button) return;
+  const target = document.getElementById(button.dataset.help!);
+  const open = button.getAttribute("aria-expanded") !== "true";
+  button.setAttribute("aria-expanded", String(open));
+  if (target) target.hidden = !open;
+});
+
+// ----- Appearance and view: every change applies and is saved immediately. -----
+for (const [kind, selector] of [["filter", "#view-filter-list"], ["indicator", "#view-indicator-list"]] as const) {
+  document.querySelector(selector).addEventListener("click", (event) => {
+    const button = event.target.closest("[data-view-action]");
+    const id = button?.closest("[data-view-id]")?.dataset.viewId;
+    if (button && id && !button.disabled) { changeView(kind, id, button.dataset.viewAction); refreshSettingsStatus(); }
+  });
+}
+document.querySelector("#view-reset").addEventListener("click", () => {
+  resetViewPrefs();
+  applyViewLayout();
+  applyIndicatorLayout();
+  renderViewDialog();
+  refreshSettingsStatus();
+  document.querySelector("#view-status").textContent = "Vista restablecida a los valores predeterminados";
+  document.querySelector("#view-reset").focus();
+});
+registerSettingsPanel("view", { dirty: () => false, save: async () => true, discard() {}, open: () => renderViewDialog() });
+
+// ----- Monitoring: switch for the automatic monitor, its interval and the schedule. -----
+const monitorEnabled = document.querySelector("#monitor-enabled") as HTMLInputElement;
+const intervalInput = document.querySelector("#interval-minutes") as HTMLInputElement;
+const intervalRow = document.querySelector("#monitor-interval-row") as HTMLElement;
+const intervalError = document.querySelector("#interval-error") as HTMLElement;
+const scheduleRadios = [...document.querySelectorAll('input[name="schedule"]')];
+const monitoringSaved = { known: false, enabled: true, interval: 15, outside: false };
+let lastActiveInterval = 15;
+
+function monitoringValues() {
+  return {
+    enabled: monitorEnabled.checked,
+    interval: Number(intervalInput.value),
+    outside: scheduleRadios.find((radio) => radio.checked)?.value === "any",
+  };
+}
+
+function monitoringDirty() {
+  if (!monitoringSaved.known) return false;
+  const value = monitoringValues();
+  return value.enabled !== monitoringSaved.enabled || (value.enabled && value.interval !== monitoringSaved.interval) ||
+    value.outside !== monitoringSaved.outside;
+}
+
+function syncMonitoringControls() {
+  intervalRow.hidden = !monitorEnabled.checked;
+  document.querySelector("#monitor-enabled-hint").textContent = monitorEnabled.checked
+    ? "Revisa las REQ por su cuenta con la frecuencia elegida." : "Pausado: las REQ solo se revisan manualmente.";
+}
+
+function writeMonitoringControls(value: { enabled: boolean; interval: number; outside: boolean }) {
+  monitorEnabled.checked = value.enabled;
+  intervalInput.value = String(value.interval);
+  for (const radio of scheduleRadios) radio.checked = (radio.value === "any") === value.outside;
+  intervalError.textContent = "";
+  syncMonitoringControls();
+}
+
+function renderMonitoring(data: DashboardPayload) {
+  const interval = data.settings?.intervalMinutes ?? data.schedule?.intervalMinutes ?? 15;
+  if (interval > 0) lastActiveInterval = interval;
+  const editing = monitoringDirty();
+  Object.assign(monitoringSaved, { known: true, enabled: interval > 0, interval: interval > 0 ? interval : lastActiveInterval,
+    outside: data.settings?.allowOutsideHoursRuns === true });
+  if (!editing) writeMonitoringControls(monitoringSaved);
+  const busy = Boolean(data.monitor?.activeTask);
+  for (const radio of scheduleRadios) radio.disabled = busy;
+  document.querySelector("#schedule-group").toggleAttribute("data-busy", busy);
+  refreshSettingsStatus();
+  updateSavebar();
+}
+
+for (const control of [monitorEnabled, intervalInput, ...scheduleRadios]) {
+  control.addEventListener(control === intervalInput ? "input" : "change", () => {
+    intervalError.textContent = "";
+    syncMonitoringControls();
+    updateSavebar();
+  });
+}
+
+registerSettingsPanel("monitoring", {
+  dirty: monitoringDirty,
+  discard: () => writeMonitoringControls(monitoringSaved),
+  async save() {
+    const value = monitoringValues();
+    if (value.enabled && (!Number.isInteger(value.interval) || value.interval < 1 || value.interval > 1440)) {
+      intervalError.textContent = "El intervalo debe ser un número entero entre 1 y 1440 minutos";
+      intervalInput.focus();
+      return false;
+    }
+    try {
+      if (value.enabled !== monitoringSaved.enabled || (value.enabled && value.interval !== monitoringSaved.interval)) {
+        await api("/api/settings/interval", { method: "PUT", body: JSON.stringify({ intervalMinutes: value.enabled ? value.interval : 0 }) });
+      }
+      if (value.outside !== monitoringSaved.outside) {
+        await api("/api/settings/outside-hours", { method: "PUT", body: JSON.stringify({ allowOutsideHoursRuns: value.outside }) });
+      }
+      await loadDashboard(true);
+      toast("Monitoreo actualizado");
+      return true;
+    } catch (error) {
+      await loadDashboard(true);
+      toast(errorMessage(error));
+      return false;
+    }
+  },
+  saveLabel: "Guardar cambios",
+  dirtyText: "Cambios de monitoreo sin guardar",
+});
+
+// ----- Notifications: Teams destinations as a list with add, edit, delete and on-demand reveal. -----
+const teamsForm = document.querySelector("#teams-settings-form") as HTMLFormElement;
+const teamsInput = document.querySelector("#teams-destination-url") as HTMLInputElement;
+const teamsList = document.querySelector("#teams-list") as HTMLElement;
+const teamsEmpty = document.querySelector("#teams-empty") as HTMLElement;
+const teamsAdd = document.querySelector("#teams-add") as HTMLButtonElement;
+const teamsFormError = document.querySelector("#teams-form-error") as HTMLElement;
+const TEAMS_LIMIT = 10;
+const teamsState = { known: false, count: 0, destinations: [] as { host: string }[] };
+let teamsEditing: "append" | number | null = null;
+let teamsDeleting: number | null = null;
+const teamsRevealed = new Map<number, string>();
+let teamsRevealRequest: AbortController | undefined;
+
+function hideTeamsUrls() {
+  teamsRevealRequest?.abort();
+  teamsRevealRequest = undefined;
+  teamsRevealed.clear();
+}
+
+function renderTeamsList() {
+  const { count, destinations } = teamsState;
+  document.querySelector("#teams-destination-count").textContent = count
+    ? `${count} de ${TEAMS_LIMIT} destinos configurados` : "Ninguno configurado";
+  teamsEmpty.hidden = count > 0;
+  teamsAdd.disabled = count >= TEAMS_LIMIT || teamsEditing !== null;
+  teamsAdd.title = count >= TEAMS_LIMIT ? "Alcanzaste el máximo de destinos" : "";
+  teamsList.replaceChildren(...Array.from({ length: count }, (_, index) => {
+    const row = document.createElement("li");
+    row.dataset.slot = String(index);
+    const name = `Destino ${index + 1}`;
+    const main = document.createElement("div");
+    main.className = "destination-main";
+    main.innerHTML = `<strong>${name}</strong><small>${escapeHtml(destinations[index]?.host || "Microsoft Teams")}</small>`;
+    const status = document.createElement("span");
+    status.className = "status-chip ok";
+    status.textContent = "✓ Configurado";
+    const actions = document.createElement("div");
+    actions.className = "row-controls";
+    const make = (action: string, label: string, aria = `${label} ${name.toLowerCase()}`) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = action === "delete-confirm" ? "danger" : "ghost";
+      button.dataset.teamsAction = action;
+      button.textContent = label;
+      button.setAttribute("aria-label", aria);
+      return button;
+    };
+    if (teamsDeleting === index) {
+      const ask = document.createElement("span");
+      ask.className = "confirm-text";
+      ask.textContent = "¿Eliminar este destino?";
+      actions.append(ask, make("delete-cancel", "Cancelar", `Cancelar la eliminación de ${name.toLowerCase()}`),
+        make("delete-confirm", "Eliminar", `Confirmar eliminación de ${name.toLowerCase()}`));
+    } else {
+      const reveal = make("reveal", teamsRevealed.has(index) ? "Ocultar URL" : "Mostrar URL",
+        `${teamsRevealed.has(index) ? "Ocultar" : "Mostrar"} la URL de ${name.toLowerCase()}`);
+      reveal.setAttribute("aria-expanded", String(teamsRevealed.has(index)));
+      actions.append(reveal, make("edit", "Editar"), make("delete", "Eliminar"));
+    }
+    row.append(main, status, actions);
+    if (teamsRevealed.has(index)) {
+      const url = document.createElement("code");
+      url.className = "destination-url";
+      url.textContent = teamsRevealed.get(index)!;
+      row.append(url);
+    }
+    return row;
+  }));
+}
+
+function renderTeams(webhook: { count: number; destinations?: { host: string }[] }) {
+  const signature = JSON.stringify([webhook.count, webhook.destinations]);
+  if (teamsState.known && signature === JSON.stringify([teamsState.count, teamsState.destinations])) return;
+  Object.assign(teamsState, { known: true, count: webhook.count, destinations: webhook.destinations ?? [] });
+  hideTeamsUrls();
+  teamsDeleting = null;
+  renderTeamsList();
+  refreshSettingsStatus();
+}
+
+function openTeamsForm(slot: "append" | number) {
+  teamsEditing = slot;
+  teamsDeleting = null;
+  teamsInput.value = "";
+  teamsFormError.textContent = "";
+  document.querySelector("#teams-form-title").textContent = slot === "append" ? "Agregar destino" : `Editar destino ${Number(slot) + 1}`;
+  teamsForm.hidden = false;
+  renderTeamsList();
+  teamsInput.focus();
+}
+
+function closeTeamsForm(focus?: HTMLElement | null) {
+  teamsEditing = null;
+  teamsInput.value = "";
+  teamsFormError.textContent = "";
+  teamsForm.hidden = true;
+  renderTeamsList();
+  focus?.focus();
+}
+
+teamsAdd.addEventListener("click", () => openTeamsForm("append"));
+document.querySelector("#teams-cancel").addEventListener("click", () => {
+  const slot = teamsEditing;
+  closeTeamsForm(typeof slot === "number" ? teamsList.querySelector(`[data-slot="${slot}"] [data-teams-action="edit"]`) : teamsAdd);
+});
+teamsInput.addEventListener("input", () => { teamsFormError.textContent = ""; });
+teamsForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = document.querySelector("#teams-save") as HTMLButtonElement;
+  if (button.getAttribute("aria-busy") === "true" || teamsEditing === null) return;
+  if (!teamsInput.value.trim()) {
+    teamsFormError.textContent = "Pega la URL del webhook para guardar el destino";
+    teamsInput.focus();
+    return;
+  }
+  button.disabled = true;
+  setLoading(button, true);
+  try {
+    const { teamsWebhook } = await api<{ teamsWebhook: { count: number; destinations?: { host: string }[] } }>("/api/settings/teams-webhook", {
+      method: "PUT", body: JSON.stringify({ slot: teamsEditing, url: teamsInput.value }),
+    });
+    teamsState.known = false;
+    closeTeamsForm(teamsAdd);
+    renderTeams(teamsWebhook);
+    updateSavebar();
+    toast("Destino de Teams guardado");
+  } catch (error) {
+    teamsFormError.textContent = errorMessage(error);
+    teamsInput.focus();
+  } finally {
+    button.disabled = false;
+    setLoading(button, false);
+  }
+});
+
+teamsList.addEventListener("click", async (event) => {
+  const button = (event.target as HTMLElement).closest("[data-teams-action]") as HTMLButtonElement | null;
+  const slot = Number((button?.closest("[data-slot]") as HTMLElement | null)?.dataset.slot);
+  if (!button || Number.isNaN(slot)) return;
+  const action = button.dataset.teamsAction;
+  if (action === "edit") return openTeamsForm(slot);
+  if (action === "delete") {
+    teamsDeleting = slot;
+    renderTeamsList();
+    return (teamsList.querySelector(`[data-slot="${slot}"] [data-teams-action="delete-cancel"]`) as HTMLElement | null)?.focus();
+  }
+  if (action === "delete-cancel") {
+    teamsDeleting = null;
+    renderTeamsList();
+    return (teamsList.querySelector(`[data-slot="${slot}"] [data-teams-action="delete"]`) as HTMLElement | null)?.focus();
+  }
+  if (action === "delete-confirm") {
+    button.disabled = true;
+    setLoading(button, true);
+    try {
+      const { teamsWebhook } = await api<{ teamsWebhook: { count: number; destinations?: { host: string }[] } }>("/api/settings/teams-webhook", {
+        method: "DELETE", body: JSON.stringify({ slot }),
+      });
+      teamsState.known = false;
+      renderTeams(teamsWebhook);
+      toast("Destino de Teams eliminado");
+      teamsAdd.focus();
+    } catch (error) {
+      teamsDeleting = null;
+      renderTeamsList();
+      toast(errorMessage(error));
+    }
+    return;
+  }
+  if (action === "reveal") {
+    if (teamsRevealed.has(slot)) {
+      teamsRevealed.delete(slot);
+      renderTeamsList();
+      return (teamsList.querySelector(`[data-slot="${slot}"] [data-teams-action="reveal"]`) as HTMLElement | null)?.focus();
+    }
+    const request = new AbortController();
+    teamsRevealRequest = request;
+    button.disabled = true;
+    try {
+      const response = await fetch("/api/settings/teams-webhook/reveal", { method: "POST", signal: request.signal });
+      if (!response.ok) throw new Error("No se pudo mostrar la URL de Teams");
+      const { urls } = await response.json() as { urls: string[] };
+      if (teamsRevealRequest !== request || !settingsDialog.open) return;
+      teamsRevealed.set(slot, urls[slot] ?? "");
+      renderTeamsList();
+      (teamsList.querySelector(`[data-slot="${slot}"] [data-teams-action="reveal"]`) as HTMLElement | null)?.focus();
+    } catch (error) {
+      if (!request.signal.aborted) toast("No se pudo mostrar la URL de Teams");
+      button.disabled = false;
+    }
+  }
+});
+
+registerSettingsPanel("notifications", {
+  dirty: () => !teamsForm.hidden && teamsInput.value.trim() !== "",
+  discard: () => closeTeamsForm(),
+  async save() { teamsForm.requestSubmit(); return true; },
+  ownControls: true,
+  block() {
+    teamsFormError.textContent = "⚠ Guarda o cancela este destino para continuar";
+    teamsInput.focus();
+  },
+  leave() { hideTeamsUrls(); if (teamsDeleting !== null) { teamsDeleting = null; } if (teamsState.known) renderTeamsList(); },
+});
+teamsInput.addEventListener("input", updateSavebar);
+
+// ----- Backups: status, schedule, history, Google Drive, key and guided restore. -----
 const backupFrequencies: [number, string][] = [[1, "Cada hora"], [6, "Cada 6 horas"], [12, "Cada 12 horas"],
   [24, "Una vez al día"], [48, "Cada 2 días"], [168, "Una vez por semana"], [720, "Cada 30 días"]];
 const backupKinds = { manual: "Manual", scheduled: "Automática", preventive: "Preventiva", imported: "Importada" };
 const backupStates = { ok: "✓ Correcta", partial: "⚠ Solo local", error: "✕ Con error" };
 const driveStates = { ok: "Drive: subida correcta", error: "Drive: no se pudo subir", off: "" };
-const backupDialog = document.querySelector("#backup-dialog");
-const backupRestoreDialog = document.querySelector("#backup-restore-dialog");
 type BackupStatusPayload = any;
 let backupData: BackupStatusPayload = null;
 let backupTimer: number | null = null;
 let restoringBackup: string | null = null;
+let restoreOrigin: HTMLElement | null = null;
 
-function backupMessage(text, isError = false) {
+function backupFrequencyLabel(hours: number) {
+  return backupFrequencies.find(([value]) => value === hours)?.[1] ?? `Cada ${hours} horas`;
+}
+
+const backupAuto = document.querySelector("#backup-auto") as HTMLInputElement;
+const backupHours = document.querySelector("#backup-hours") as HTMLSelectElement;
+const backupKeep = document.querySelector("#backup-keep") as HTMLInputElement;
+const restorePanel = document.querySelector("#backup-restore-panel") as HTMLElement;
+
+function backupMessage(text: string, isError = false) {
   const element = document.querySelector("#backup-message");
   element.textContent = text;
   element.className = isError ? "backup-message error" : "backup-message";
 }
 
-function backupSize(bytes) {
+function backupSize(bytes: number) {
   return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+let backupControlsWritten = false;
+
+function backupDirty() {
+  if (!backupData || !backupControlsWritten) return false;
+  const saved = backupData.settings;
+  return backupAuto.checked !== saved.schedule.enabled || Number(backupHours.value) !== saved.schedule.everyHours ||
+    Number(backupKeep.value) !== saved.retention.keep;
+}
+
+function writeBackupControls() {
+  if (!backupData) return;
+  const { schedule, retention } = backupData.settings;
+  const options = backupFrequencies.some(([value]) => value === schedule.everyHours)
+    ? backupFrequencies : [...backupFrequencies, [schedule.everyHours, backupFrequencyLabel(schedule.everyHours)] as [number, string]];
+  backupHours.replaceChildren(...options.map(([value, label]) => new Option(label, String(value))));
+  backupHours.value = String(schedule.everyHours);
+  backupAuto.checked = schedule.enabled;
+  backupKeep.value = String(retention.keep);
+  backupControlsWritten = true;
 }
 
 function renderBackups() {
   const data = backupData;
   if (!data) return;
-  document.querySelector("#backup-last").textContent = data.lastSuccess
-    ? `Última copia exitosa: ${formatDate(data.lastSuccess.createdAt)}`
-    : "Todavía no hay una copia exitosa.";
-  document.querySelector("#backup-next").textContent = data.settings.schedule.enabled && data.nextDue
-    ? `Próxima copia automática: ${Date.parse(data.nextDue) <= Date.now() ? "en unos minutos" : formatDate(data.nextDue)}`
-    : "Las copias automáticas están desactivadas.";
-  const auto = document.querySelector("#backup-auto");
-  const hours = document.querySelector("#backup-hours");
-  const frequencies = backupFrequencies.some(([value]) => value === data.settings.schedule.everyHours)
-    ? backupFrequencies : [...backupFrequencies, [data.settings.schedule.everyHours, `Cada ${data.settings.schedule.everyHours} horas`]];
-  if (document.activeElement !== hours && document.activeElement !== auto) {
-    hours.replaceChildren(...frequencies.map(([value, label]) => new Option(label, String(value))));
-    hours.value = String(data.settings.schedule.everyHours);
-    auto.checked = data.settings.schedule.enabled;
-    document.querySelector("#backup-keep").value = String(data.settings.retention.keep);
-  }
+  const editing = backupDirty();
+  const lastEntry = data.lastSuccess;
+  document.querySelector("#backup-last").textContent = lastEntry ? formatDate(lastEntry.createdAt) : "Aún no hay copias";
+  const auto = data.settings.schedule;
+  document.querySelector("#backup-auto-summary").textContent = auto.enabled ? `● ${backupFrequencyLabel(auto.everyHours)}` : "○ Desactivadas";
+  document.querySelector("#backup-next").textContent = auto.enabled && data.nextDue
+    ? `Próxima: ${Date.parse(data.nextDue) <= Date.now() ? "en unos minutos" : formatDate(data.nextDue)}` : "";
+  document.querySelector("#backup-destination").textContent = data.drive.connected ? "Este servidor y Google Drive" : "Solo este servidor";
+  if (!editing) writeBackupControls();
+  backupHours.disabled = !backupAuto.checked;
+  document.querySelector("#backup-key-callout").hidden = !data.key.configured || data.key.acknowledged;
+  document.querySelector("#backup-key-summary").textContent = !data.key.configured ? "Se crea con la primera copia"
+    : data.key.acknowledged ? "✓ Guardada" : "⚠ Sin confirmar";
   document.querySelector("#backup-key-note").textContent = data.key.acknowledged
-    ? "Las copias están cifradas con una clave guardada en este servidor. Necesitás esta clave para abrirlas en otro."
-    : "⚠ Guardá esta clave fuera de este servidor. Sin ella no se puede abrir ninguna copia si el servidor se pierde.";
-  const driveText = document.querySelector("#drive-status");
+    ? "Las copias están cifradas con una clave guardada en este servidor. La necesitas para abrirlas en otro."
+    : "Guarda esta clave fuera de este servidor. Sin ella no se puede abrir ninguna copia si el servidor se pierde.";
   const link = data.drive.link;
-  driveText.textContent = data.drive.connected ? "Conectado: cada copia también se sube a tu Drive."
+  document.querySelector("#drive-status").textContent = data.drive.connected ? "Conectado: cada copia también se sube a tu Drive."
     : link.status === "error" ? `No se pudo conectar: ${link.message}` : link.status === "waiting" ? "Esperando tu autorización en Google…" : "No conectado";
+  document.querySelector("#drive-summary").textContent = data.drive.connected ? "✓ Conectado" : link.status === "waiting" ? "Esperando autorización" : "○ No conectado";
+  if (link.status === "waiting" || link.status === "error") (document.querySelector("#backup-drive-section") as HTMLDetailsElement).open = true;
   document.querySelector("#drive-connect").hidden = data.drive.connected;
   document.querySelector("#drive-disconnect").hidden = !data.drive.connected;
-  const clientId = document.querySelector("#drive-client-id");
-  const secret = document.querySelector("#drive-client-secret");
+  const clientId = document.querySelector("#drive-client-id") as HTMLInputElement;
+  const secret = document.querySelector("#drive-client-secret") as HTMLInputElement;
   if (document.activeElement !== clientId && !clientId.value) clientId.value = data.drive.clientId;
-  secret.placeholder = data.drive.secretSaved ? "Guardado (dejalo vacío para conservarlo)" : "";
+  secret.placeholder = data.drive.secretSaved ? "Guardado (déjalo vacío para conservarlo)" : "";
   secret.required = !data.drive.secretSaved;
-  const code = document.querySelector("#drive-code");
+  const code = document.querySelector("#drive-code") as HTMLElement;
   code.hidden = link.status !== "waiting";
   if (link.status === "waiting") {
     document.querySelector("#drive-code-value").textContent = link.userCode;
-    document.querySelector("#drive-code-link").href = link.verificationUrl;
+    (document.querySelector("#drive-code-link") as HTMLAnchorElement).href = link.verificationUrl;
   }
   const rows = data.history.map((entry) => {
     const row = document.createElement("li");
@@ -2424,7 +2759,7 @@ function renderBackups() {
       download.setAttribute("aria-label", `Descargar la copia del ${formatDate(entry.createdAt)}`);
       const restore = document.createElement("button");
       restore.type = "button";
-      restore.className = "secondary";
+      restore.className = "ghost";
       restore.dataset.restore = entry.id;
       restore.textContent = "Restaurar";
       restore.setAttribute("aria-label", `Restaurar la copia del ${formatDate(entry.createdAt)}`);
@@ -2440,9 +2775,11 @@ function renderBackups() {
     rows.push(empty);
   }
   document.querySelector("#backup-history").replaceChildren(...rows);
-  const waiting = link.status === "waiting";
+  const waiting = link.status === "waiting" && settingsDialog.open;
   if (waiting && backupTimer === null) backupTimer = window.setInterval(() => { void loadBackups(); }, 3000);
   if (!waiting && backupTimer !== null) { window.clearInterval(backupTimer); backupTimer = null; }
+  refreshSettingsStatus();
+  updateSavebar();
 }
 
 async function loadBackups() {
@@ -2450,14 +2787,14 @@ async function loadBackups() {
     backupData = await api<BackupStatusPayload>("/api/backups");
     renderBackups();
   } catch (error) {
-    backupMessage(errorMessage(error), true);
+    if (activeSettingsTab === "backups") backupMessage(errorMessage(error), true);
   }
 }
 
-async function backupAction(button, task: () => Promise<BackupStatusPayload | void | null>) {
+async function backupAction(button: HTMLElement, task: () => Promise<BackupStatusPayload | void | null>) {
   if (button.getAttribute("aria-busy") === "true") return;
   setLoading(button, true);
-  button.disabled = true;
+  (button as HTMLButtonElement).disabled = true;
   try {
     const data = await task();
     if (data?.history) { backupData = data; renderBackups(); }
@@ -2467,23 +2804,53 @@ async function backupAction(button, task: () => Promise<BackupStatusPayload | vo
     await loadBackups();
   } finally {
     setLoading(button, false);
-    button.disabled = false;
+    (button as HTMLButtonElement).disabled = false;
   }
 }
 
-backupDialog.addEventListener("toggle", (event) => {
-  if (event.newState === "open") { backupMessage(""); void loadBackups(); }
-});
-backupDialog.addEventListener("close", () => {
-  if (backupTimer !== null) { window.clearInterval(backupTimer); backupTimer = null; }
-  document.querySelector("#backup-key-box").hidden = true;
-  document.querySelector("#backup-key-value").textContent = "";
-  document.querySelector("#backup-key-reveal").setAttribute("aria-expanded", "false");
+for (const control of [backupAuto, backupHours, backupKeep]) {
+  control.addEventListener(control === backupKeep ? "input" : "change", () => {
+    backupHours.disabled = !backupAuto.checked;
+    updateSavebar();
+  });
+}
+
+registerSettingsPanel("backups", {
+  dirty: backupDirty,
+  discard() { writeBackupControls(); backupHours.disabled = !backupAuto.checked; },
+  async save() {
+    const keep = Number(backupKeep.value);
+    if (!Number.isInteger(keep) || keep < 1 || keep > 100) {
+      backupMessage("Las copias que se conservan deben ser un número entero entre 1 y 100", true);
+      backupKeep.focus();
+      return false;
+    }
+    try {
+      backupData = await api<BackupStatusPayload>("/api/backups/settings", { method: "PUT", body: JSON.stringify({
+        schedule: { enabled: backupAuto.checked, everyHours: Number(backupHours.value) }, retention: { keep },
+      }) });
+      backupMessage("Configuración guardada.");
+      renderBackups();
+      return true;
+    } catch (error) {
+      backupMessage(errorMessage(error), true);
+      return false;
+    }
+  },
+  dirtyText: "Cambios en las copias sin guardar",
+  open() { backupMessage(""); void loadBackups(); },
+  leave() {
+    if (backupTimer !== null) { window.clearInterval(backupTimer); backupTimer = null; }
+    closeRestore();
+    document.querySelector("#backup-key-box").hidden = true;
+    document.querySelector("#backup-key-value").textContent = "";
+    document.querySelector("#backup-key-reveal").setAttribute("aria-expanded", "false");
+    document.querySelector("#backup-key-reveal").textContent = "Mostrar clave";
+  },
 });
 
 document.querySelector("#backup-run").addEventListener("click", (event) => {
-  const button = event.currentTarget;
-  void backupAction(button, async () => {
+  void backupAction(event.currentTarget as HTMLElement, async () => {
     backupMessage("");
     const data = await api<BackupStatusPayload>("/api/backups/run", { method: "POST" });
     backupMessage("Copia creada correctamente.");
@@ -2491,22 +2858,13 @@ document.querySelector("#backup-run").addEventListener("click", (event) => {
   });
 });
 
-document.querySelector("#backup-settings-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  const submit = event.currentTarget.querySelector('button[type="submit"]');
-  void backupAction(submit, async () => {
-    const data = await api<BackupStatusPayload>("/api/backups/settings", { method: "PUT", body: JSON.stringify({
-      schedule: { enabled: document.querySelector("#backup-auto").checked, everyHours: Number(document.querySelector("#backup-hours").value) },
-      retention: { keep: Number(document.querySelector("#backup-keep").value) },
-    }) });
-    backupMessage("Configuración guardada.");
-    return data;
-  });
+document.querySelector("#backup-key-open").addEventListener("click", () => {
+  (document.querySelector("#backup-key-section") as HTMLDetailsElement).open = true;
+  document.querySelector("#backup-key-reveal").focus();
 });
-
 document.querySelector("#backup-key-reveal").addEventListener("click", (event) => {
-  const button = event.currentTarget;
-  const box = document.querySelector("#backup-key-box");
+  const button = event.currentTarget as HTMLElement;
+  const box = document.querySelector("#backup-key-box") as HTMLElement;
   if (!box.hidden) {
     box.hidden = true;
     document.querySelector("#backup-key-value").textContent = "";
@@ -2524,7 +2882,7 @@ document.querySelector("#backup-key-reveal").addEventListener("click", (event) =
   });
 });
 document.querySelector("#backup-key-ack").addEventListener("click", (event) => {
-  void backupAction(event.currentTarget, async () => {
+  void backupAction(event.currentTarget as HTMLElement, async () => {
     const data = await api<BackupStatusPayload>("/api/backups/key/acknowledge", { method: "POST" });
     document.querySelector("#backup-key-box").hidden = true;
     document.querySelector("#backup-key-value").textContent = "";
@@ -2537,8 +2895,8 @@ document.querySelector("#backup-key-ack").addEventListener("click", (event) => {
 
 async function saveDriveClient() {
   return api<BackupStatusPayload>("/api/backups/drive-client", { method: "PUT", body: JSON.stringify({
-    clientId: document.querySelector("#drive-client-id").value,
-    clientSecret: document.querySelector("#drive-client-secret").value,
+    clientId: (document.querySelector("#drive-client-id") as HTMLInputElement).value,
+    clientSecret: (document.querySelector("#drive-client-secret") as HTMLInputElement).value,
   }) });
 }
 document.querySelector("#drive-client-form").addEventListener("submit", (event) => {
@@ -2551,15 +2909,15 @@ document.querySelector("#drive-client-form").addEventListener("submit", (event) 
   });
 });
 document.querySelector("#drive-connect").addEventListener("click", (event) => {
-  void backupAction(event.currentTarget, async () => {
-    if (!document.querySelector("#drive-client-form").reportValidity()) return null;
+  void backupAction(event.currentTarget as HTMLElement, async () => {
+    if (!(document.querySelector("#drive-client-form") as HTMLFormElement).reportValidity()) return null;
     await saveDriveClient();
     document.querySelector("#drive-client-secret").value = "";
     return api<BackupStatusPayload>("/api/backups/drive/connect", { method: "POST" });
   });
 });
 document.querySelector("#drive-disconnect").addEventListener("click", (event) => {
-  void backupAction(event.currentTarget, async () => {
+  void backupAction(event.currentTarget as HTMLElement, async () => {
     const data = await api<BackupStatusPayload>("/api/backups/drive/disconnect", { method: "POST" });
     backupMessage("Google Drive desconectado. Las copias existentes en Drive no se borran.");
     return data;
@@ -2568,45 +2926,56 @@ document.querySelector("#drive-disconnect").addEventListener("click", (event) =>
 
 document.querySelector("#backup-import-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  const file = document.querySelector("#backup-file").files?.[0];
+  const file = (document.querySelector("#backup-file") as HTMLInputElement).files?.[0];
   if (!file) return;
-  void backupAction(event.currentTarget.querySelector("button"), async () => {
+  void backupAction((event.currentTarget as HTMLElement).querySelector("button") as HTMLElement, async () => {
     const response = await fetch("/api/backups/upload", { method: "POST", body: file,
-      headers: { "X-Backup-Key": document.querySelector("#backup-import-key").value } });
+      headers: { "X-Backup-Key": (document.querySelector("#backup-import-key") as HTMLInputElement).value } });
     const body = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
     document.querySelector("#backup-import-key").value = "";
     document.querySelector("#backup-file").value = "";
-    backupMessage("Copia verificada y agregada al historial. Ya podés restaurarla.");
+    backupMessage("Copia verificada y agregada al historial. Ya puedes restaurarla.");
     return body;
   });
 });
 
+function closeRestore(focusOrigin = false) {
+  restorePanel.hidden = true;
+  restoringBackup = null;
+  document.querySelector("#backup-restore-key").value = "";
+  document.querySelector("#backup-restore-error").textContent = "";
+  if (focusOrigin && restoreOrigin?.isConnected) restoreOrigin.focus();
+  restoreOrigin = null;
+}
+
 document.querySelector("#backup-history").addEventListener("click", (event) => {
-  const id = event.target.closest?.("[data-restore]")?.dataset.restore;
-  const entry = backupData?.history.find((candidate) => candidate.id === id);
+  const trigger = (event.target as HTMLElement).closest("[data-restore]") as HTMLElement | null;
+  const entry = backupData?.history.find((candidate) => candidate.id === trigger?.dataset.restore);
   if (!entry) return;
   restoringBackup = entry.id;
+  restoreOrigin = trigger;
   document.querySelector("#backup-restore-summary").textContent =
     `Copia ${backupKinds[entry.kind].toLowerCase()} del ${formatDate(entry.createdAt)}.`;
   document.querySelector("#backup-restore-key").value = "";
   document.querySelector("#backup-restore-error").textContent = "";
-  backupRestoreDialog.showModal();
+  restorePanel.hidden = false;
+  restorePanel.scrollIntoView?.({ block: "nearest" });
+  document.querySelector("#backup-restore-title").focus();
 });
-document.querySelector("#backup-restore-cancel").addEventListener("click", () => backupRestoreDialog.close());
-document.querySelector("#backup-restore-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const button = document.querySelector("#backup-restore-confirm");
+document.querySelector("#backup-restore-cancel").addEventListener("click", () => closeRestore(true));
+document.querySelector("#backup-restore-confirm").addEventListener("click", async () => {
+  const button = document.querySelector("#backup-restore-confirm") as HTMLButtonElement;
   if (!restoringBackup || button.getAttribute("aria-busy") === "true") return;
   setLoading(button, true);
   button.disabled = true;
   try {
     const data = await api<BackupStatusPayload>(`/api/backups/${restoringBackup}/restore`, { method: "POST", body: JSON.stringify({
-      confirm: true, key: document.querySelector("#backup-restore-key").value || undefined,
+      confirm: true, key: (document.querySelector("#backup-restore-key") as HTMLInputElement).value || undefined,
     }) });
     backupData = data;
+    closeRestore();
     renderBackups();
-    backupRestoreDialog.close();
     backupMessage(data.preventive
       ? `Restauración completa. La copia preventiva del ${formatDate(data.preventive.createdAt)} permite deshacerla.`
       : "Restauración completa.");
@@ -2618,6 +2987,12 @@ document.querySelector("#backup-restore-form").addEventListener("submit", async 
     button.disabled = false;
   }
 });
+
+settingsRenderHook = (data) => {
+  renderMonitoring(data);
+  if (data.settings?.teamsWebhook) renderTeams(data.settings.teamsWebhook);
+  refreshSettingsStatus();
+};
 
 async function start() {
   viewPrefs = loadViewPrefs();
