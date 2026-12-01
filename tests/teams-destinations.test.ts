@@ -79,12 +79,12 @@ test("local settings add and replace destinations without exposing webhooks", as
   let stop: (() => Promise<void>) | undefined;
   try {
     stop = await start();
-    assert.deepEqual(await dashboard(), { configured: true, count: 1, source: "runtime" });
+    assert.deepEqual(await dashboard(), { configured: true, count: 1, destinations: [{ host: "demo.webhook.office.com" }], source: "runtime" });
     const before = fs.readFileSync(file, "utf8");
     const reveal = "/api/settings/teams-webhook/reveal";
     const forgedRequest = (method: string, endpoint: string, origin?: string) => new Promise<number | undefined>((resolve, reject) => {
       const request = http.request({ hostname: lan, port: address.port, method, path: endpoint,
-        headers: { Host: `localhost:${address.port}`, "Content-Type": "application/json", ...(origin ? { Origin: origin } : {}) } }, (response) => {
+        headers: { Host: `localhost:${address.port}`, "Content-Type": "application/json", "Content-Length": Buffer.byteLength(JSON.stringify({ url: added, slot: "append" })), ...(origin ? { Origin: origin } : {}) } }, (response) => {
         response.resume();
         resolve(response.statusCode);
       });
@@ -108,7 +108,7 @@ test("local settings add and replace destinations without exposing webhooks", as
     assert.equal(fs.readFileSync(file, "utf8"), before);
     const append = await put(added, "append");
     assert.equal(append.status, 200);
-    assert.deepEqual(await append.json(), { teamsWebhook: { configured: true, count: 2, source: "runtime" } });
+    assert.deepEqual(await append.json(), { teamsWebhook: { configured: true, count: 2, destinations: [{ host: "demo.webhook.office.com" }, { host: "demo.environment.api.powerplatform.com" }], source: "runtime" } });
     assert.equal((await put(added, "append")).status, 400);
     assert.equal((await put(replaced, 0)).status, 200);
     const saved = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -120,8 +120,27 @@ test("local settings add and replace destinations without exposing webhooks", as
     await stop();
     stop = undefined;
     stop = await start();
-    assert.deepEqual(await dashboard(), { configured: true, count: 2, source: "runtime" });
+    assert.deepEqual((await dashboard()).count, 2);
     assert.deepEqual(await (await revealFrom(base)).json(), { urls: [replaced, added] });
+
+    const remove = (slot: unknown, origin = base) => fetch(`${base}/api/settings/teams-webhook`, {
+      method: "DELETE", headers: { "Content-Type": "application/json", Origin: origin }, body: JSON.stringify({ slot }),
+    });
+    assert.equal(await forgedRequest("DELETE", "/api/settings/teams-webhook", `http://localhost:${address.port}`), 403);
+    assert.equal((await remove(0, "https://other.example")).status, 403);
+    assert.equal((await remove(5)).status, 400);
+    assert.equal((await remove("0")).status, 400);
+    assert.equal((await dashboard()).count, 2, "refused or invalid deletions change nothing");
+    const afterFirst = await remove(0);
+    assert.equal(afterFirst.status, 200);
+    assert.equal((await afterFirst.json()).teamsWebhook.count, 1);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")).teamsWebhookUrls, [added]);
+    assert.equal((await remove(0)).status, 200);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")).teamsWebhookUrls, [], "an explicit empty list is kept");
+    await stop();
+    stop = await start();
+    assert.deepEqual(await dashboard(), { configured: false, count: 0, destinations: [], source: "runtime" });
+    assert.equal((await put(added, "append")).status, 200, "a destination can be added again after deleting them all");
   } finally {
     await stop?.();
     fs.rmSync(dir, { recursive: true, force: true });

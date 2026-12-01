@@ -413,8 +413,7 @@ function loadRuntimeSettings(): void {
   allowOutsideHoursRuns = settings.allowOutsideHoursRuns === true;
   intervalMinutes = settings.intervalMinutes ?? validateIntervalMinutes(INTERVAL_MINUTES);
   if (settings.teamsWebhookUrls !== undefined) {
-    if (!Array.isArray(settings.teamsWebhookUrls) || settings.teamsWebhookUrls.length < 1 ||
-        settings.teamsWebhookUrls.length > 10) throw new Error("Lista de destinos de Teams inválida");
+    if (!Array.isArray(settings.teamsWebhookUrls) || settings.teamsWebhookUrls.length > 10) throw new Error("Lista de destinos de Teams inválida");
     process.env.REQ_MONITOR_TEAMS_DESTINATIONS = JSON.stringify(settings.teamsWebhookUrls.map(validateTeamsWebhook));
   } else if (settings.teamsWebhookUrl !== undefined) {
     process.env.TEAMS_WEBHOOK_URL = validateTeamsWebhook(settings.teamsWebhookUrl);
@@ -447,6 +446,18 @@ function saveTeamsWebhook(value: unknown, slot: unknown = 0): void {
   process.env.REQ_MONITOR_TEAMS_DESTINATIONS = JSON.stringify(urls);
 }
 
+/** An explicit empty list keeps a deleted destination from coming back through the container environment. */
+function deleteTeamsWebhook(slot: unknown): void {
+  const urls = teamsDestinations();
+  if (typeof slot !== "number" || !Number.isInteger(slot) || slot < 0 || slot >= urls.length) {
+    throw new Error("Posición de destino inválida");
+  }
+  urls.splice(slot, 1);
+  const { teamsWebhookUrl: _legacy, ...settings } = readSettings();
+  writeSettings({ ...settings, teamsWebhookUrls: urls });
+  process.env.REQ_MONITOR_TEAMS_DESTINATIONS = JSON.stringify(urls);
+}
+
 function saveOutsideHoursRuns(value: unknown): boolean {
   if (typeof value !== "boolean") throw new Error("allowOutsideHoursRuns debe ser booleano");
   writeSettings({ ...readSettings(), allowOutsideHoursRuns: value });
@@ -462,12 +473,20 @@ function saveIntervalMinutes(value: unknown): number {
   return minutes;
 }
 
-function webhookStatus(): { configured: boolean; count: number; source: "runtime" | "environment" | "none" } {
+function webhookHost(value: string): string {
+  try { return new URL(value).hostname; } catch { return ""; }
+}
+
+function webhookStatus(): {
+  configured: boolean; count: number; destinations: { host: string }[]; source: "runtime" | "environment" | "none";
+} {
   const settings = readSettings();
-  const count = teamsDestinations().length;
+  const urls = teamsDestinations();
+  const count = urls.length;
   return {
     configured: count > 0,
     count,
+    destinations: urls.map((url) => ({ host: webhookHost(url) })),
     source: settings.teamsWebhookUrls || settings.teamsWebhookUrl
       ? "runtime"
       : count
@@ -906,7 +925,8 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
     return;
   }
   const revealTeamsWebhooks = request.method === "POST" && url.pathname === "/api/settings/teams-webhook/reveal";
-  if (revealTeamsWebhooks || (request.method === "PUT" && url.pathname === "/api/settings/teams-webhook")) {
+  const changeTeamsWebhook = (request.method === "PUT" || request.method === "DELETE") && url.pathname === "/api/settings/teams-webhook";
+  if (revealTeamsWebhooks || changeTeamsWebhook) {
     const host = request.headers.host ?? "";
     const origin = request.headers.origin;
     const peer = request.socket.remoteAddress?.replace(/^::ffff:/, "");
@@ -921,7 +941,8 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
       return;
     }
     const body = await readBody(request) as { url?: unknown; slot?: unknown } | null;
-    saveTeamsWebhook(body?.url, body?.slot);
+    if (request.method === "DELETE") deleteTeamsWebhook(body?.slot);
+    else saveTeamsWebhook(body?.url, body?.slot);
     json(response, 200, { teamsWebhook: webhookStatus() });
     return;
   }
