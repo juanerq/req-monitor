@@ -11,6 +11,8 @@
 !monitor-auth.ts
 !monitor-progress.ts
 !auth-session.ts
+!portal-accounts.ts
+!portal-routing.ts
 !req-details.ts
 !static-analysis-microservices.ts
 !finalized-req-lock.ts
