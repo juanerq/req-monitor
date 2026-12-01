@@ -6,7 +6,15 @@ import net from "node:net";
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
-import { chromium } from "playwright";
+import { chromium, type Page } from "playwright";
+
+async function closeAdvanced(page: Page) {
+  if ((await page.locator("#advanced-filters").getAttribute("open")) !== null) await page.locator("#advanced-filters > summary").click();
+}
+
+async function openAdvanced(page: Page) {
+  if ((await page.locator("#advanced-filters").getAttribute("open")) === null) await page.locator("#advanced-filters > summary").click();
+}
 
 test("typographic hierarchy and REQ details reflow across desktop, tablet and touch widths", async () => {
   const browser = await chromium.launch();
@@ -323,13 +331,15 @@ test("the dashboard defaults to the newest created REQ for each microservice and
     assert.equal(await latest.isChecked(), true);
     const visibleReqs = () => page.locator("#req-grid .req-copy").allTextContents().then((reqs) => reqs.sort());
     await page.getByRole("button", { name: "Quitar filtro: Fecha de revisión" }).click();
-    await page.getByText("Mostrando 6 de 7", { exact: true }).waitFor({ timeout: 2000 });
+    await page.getByText(/^Mostrando 6 de 7(?!\d)/).waitFor({ timeout: 2000 });
     assert.deepEqual(await visibleReqs(), ["REQ102", "REQ103", "REQ104", "REQ105", "REQ106", "REQ107"]);
+    await openAdvanced(page);
     await latest.uncheck();
-    await page.getByText("Mostrando 7 de 7", { exact: true }).waitFor();
+    await page.getByText(/^Mostrando 7 de 7(?!\d)/).waitFor();
     assert.deepEqual(await visibleReqs(), ["REQ101", "REQ102", "REQ103", "REQ104", "REQ105", "REQ106", "REQ107"]);
+    await openAdvanced(page);
     await latest.check();
-    await page.getByText("Mostrando 6 de 7", { exact: true }).waitFor();
+    await page.getByText(/^Mostrando 6 de 7(?!\d)/).waitFor();
   } finally {
     await browser.close();
   }
@@ -428,7 +438,7 @@ test("dashboard filters, date ordering and blocked visibility preserve monitored
       assert.equal(await page.locator(`[data-date-order="${field}"]`).count(), 0);
     }
     const controlStyles = await page.evaluate(() => {
-      const fields = ["filter-project", "filter-microservice", "filter-req", "filter-type", "filter-status", "filter-blocked", "sort-date"];
+      const fields = ["filter-project", "filter-microservice", "filter-type", "filter-blocked", "sort-date"];
       return fields.map((id) => {
         const element = document.getElementById(id)!;
         const wrapper = element.parentElement!;
@@ -442,19 +452,20 @@ test("dashboard filters, date ordering and blocked visibility preserve monitored
       });
     });
     assert.equal(new Set(controlStyles.map(({ height }) => height)).size, 1, "all filter fields have the same height");
-    assert.deepEqual(controlStyles.slice(5).map(({ appearance }) => appearance), ["none", "none"]);
+    assert.deepEqual(controlStyles.slice(3).map(({ appearance }) => appearance), ["none", "none"]);
     assert.deepEqual(controlStyles.map(({ arrowWidth, arrowHeight }) => [arrowWidth, arrowHeight]),
-      Array.from({ length: 7 }, () => ["8px", "8px"]), "all filters use the same dropdown chevron");
+      Array.from({ length: 5 }, () => ["8px", "8px"]), "all filters use the same dropdown chevron");
     assert.ok(controlStyles.every(({ buttonInside }) => buttonInside), "sort controls stay within their fields");
     for (const id of ["filter-reviewed-date", "filter-created-date"]) {
       assert.equal(await page.locator(`#${id}`).getAttribute("type"), "date");
       assert.equal(await page.locator(`#${id}`).evaluate((element) => element.getBoundingClientRect().height), controlStyles[0].height);
     }
+    await openAdvanced(page);
     await page.locator("#filter-blocked").selectOption("all");
     await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("3 de 3"));
     for (const [field, expected] of [
       ["project", ["Alpha", "Beta"]], ["microservice", ["analytics", "payments", "shipping"]],
-      ["req", reqs], ["type", ["Static", "Validation"]], ["status", ["Completed", "Pending"]],
+      ["type", ["Static", "Validation"]],
     ] as const) {
       const input = page.locator(`#filter-${field}`);
       assert.equal(await input.getAttribute("role"), "combobox");
@@ -468,11 +479,15 @@ test("dashboard filters, date ordering and blocked visibility preserve monitored
       assert.equal(await input.getAttribute("aria-expanded"), "false");
     }
     const project = page.locator("#filter-project");
+    await openAdvanced(page);
     await project.click();
+    await openAdvanced(page);
     await project.fill("sin-coincidencias");
     assert.equal(await page.locator("#filter-project-options .search-filter-empty").innerText(), "Sin coincidencias");
     await project.press("Escape");
+    await openAdvanced(page);
     await project.fill("");
+    await openAdvanced(page);
     await project.click();
     await project.press("ArrowDown");
     assert.ok(await project.getAttribute("aria-activedescendant"));
@@ -480,7 +495,7 @@ test("dashboard filters, date ordering and blocked visibility preserve monitored
     assert.equal(await project.inputValue(), "Alpha");
     await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("2 de 3"));
     for (const [field, expected] of [
-      ["microservice", ["analytics", "payments"]], ["req", ["REQ101", "REQ103"]], ["type", ["Static"]],
+      ["microservice", ["analytics", "payments"]], ["type", ["Static"]],
     ] as const) {
       await page.locator(`#filter-${field}`).click();
       assert.deepEqual(await page.locator(`#filter-${field}-options [role="option"]`).allInnerTexts(), [...expected]);
@@ -488,97 +503,125 @@ test("dashboard filters, date ordering and blocked visibility preserve monitored
     }
     await page.getByRole("button", { name: "Limpiar filtros" }).click();
     assert.equal(await page.locator("#filter-blocked").inputValue(), "all");
+    await openAdvanced(page);
     await page.locator("#filter-microservice").click();
     assert.deepEqual(await page.locator('#filter-microservice-options [role="option"]').allInnerTexts(), ["analytics", "payments", "shipping"]);
+    await openAdvanced(page);
     await page.locator("#filter-microservice").press("Escape");
+    await openAdvanced(page);
     await page.locator("#filter-blocked").selectOption("all");
+    await openAdvanced(page);
     await project.click();
     await page.locator('#filter-project-options [role="option"]', { hasText: "Beta" }).click();
     assert.equal(await project.inputValue(), "Beta");
     assert.equal(await project.getAttribute("aria-expanded"), "false");
     await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("1 de 3"));
     for (const [field, expected] of [
-      ["microservice", ["shipping"]], ["req", ["REQ102"]], ["type", ["Validation"]],
+      ["microservice", ["shipping"]], ["type", ["Validation"]],
     ] as const) {
       await page.locator(`#filter-${field}`).click();
       assert.deepEqual(await page.locator(`#filter-${field}-options [role="option"]`).allInnerTexts(), [...expected]);
       await page.locator(`#filter-${field}`).press("Escape");
     }
     await page.getByRole("button", { name: "Limpiar filtros" }).click();
+    await openAdvanced(page);
     await page.locator("#filter-blocked").selectOption("all");
     const lastRow = page.locator('#req-grid .ag-center-cols-container .ag-row[row-index="2"]');
+    await closeAdvanced(page);
     await lastRow.getByRole("button", { name: "Ver detalles de REQ102" }).click();
     await page.getByText("Seguimiento y plazos", { exact: true }).click();
     assert.match(await page.locator("#req-details-dialog").innerText(), /Enviado\s+5\/11\/2026/);
     await page.keyboard.press("Escape");
     const check = async (selector: string, value: string, expected: string) => {
+      if (selector !== "#filter-search" && selector !== "#filter-type") await openAdvanced(page);
       await page.locator(selector).fill(value);
       await page.waitForFunction((count) => document.querySelector("#filter-count")?.textContent?.includes(count), expected);
       assert.match(await firstRow.innerText(), /REQ102/);
+      await closeAdvanced(page);
       await page.getByRole("button", { name: "Limpiar filtros" }).click();
+      await openAdvanced(page);
       await page.locator("#filter-blocked").selectOption("all");
       await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("3 de 3"));
     };
     for (const [selector, value] of [["#filter-project", "Beta"], ["#filter-microservice", "shipping"],
-      ["#filter-req", "REQ102"], ["#filter-type", "Validation"], ["#filter-status", "Completed"]]) {
+      ["#filter-search", "REQ102"], ["#filter-type", "Validation"]]) {
       await check(selector, value, "1 de 3");
       assert.equal(await page.locator(selector).inputValue(), "");
     }
+    await openAdvanced(page);
     await page.locator("#filter-blocked").selectOption("only");
     await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("1 de 3"));
     assert.match(await firstRow.innerText(), /REQ102/);
+    await openAdvanced(page);
     await page.locator("#filter-blocked").selectOption("hide");
     await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("2 de 3"));
     assert.doesNotMatch(await rows.allInnerTexts().then((text) => text.join(" ")), /REQ102/);
     await page.getByRole("button", { name: "Limpiar filtros" }).click();
     assert.equal(await page.locator("#filter-blocked").inputValue(), "all");
     await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("3 de 3"));
+    await openAdvanced(page);
     await page.locator("#filter-reviewed-date").fill("2026-11-13");
     await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("2 de 3"));
     assert.match(await rows.allInnerTexts().then((text) => text.join(" ")), /REQ102/);
+    await openAdvanced(page);
     await page.locator("#filter-created-date").fill("2026-11-05");
     await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("1 de 3"));
     assert.match(await firstRow.innerText(), /REQ102/);
+    await openAdvanced(page);
     await page.locator("#filter-reviewed-date").fill("2026-11-12");
     await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("0 de 3"));
     await page.getByRole("button", { name: "Limpiar filtros" }).click();
     assert.equal(await page.locator("#filter-created-date").inputValue(), "");
     assert.equal(await page.locator("#filter-reviewed-date").inputValue(), "");
     await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("3 de 3"));
+    await openAdvanced(page);
     await page.locator("#filter-blocked").selectOption("all");
+    await openAdvanced(page);
     await page.locator("#sort-date").selectOption("checkedAt");
     await page.waitForFunction(() => document.querySelector('#req-grid .ag-center-cols-container .ag-row[row-index="0"]')?.textContent?.includes("REQ103"));
     assert.match(await firstRow.innerText(), /REQ103/);
+    await openAdvanced(page);
     await page.locator("#sort-date").selectOption("sentAt");
     await firstRow.locator("[data-copy=REQ103]").waitFor();
+    await openAdvanced(page);
     await page.locator("#sort-date").selectOption("operationsReply");
     await lastRow.locator("[data-copy=REQ102]").waitFor();
     for (const [field, req] of [["requesterReply", "REQ101"],
       ["deadline", "REQ101"]]) {
+      await openAdvanced(page);
       await page.locator("#sort-date").selectOption(field);
       await page.waitForFunction((expected) => document.querySelector('#req-grid .ag-center-cols-container .ag-row[row-index="0"]')?.textContent?.includes(expected), req);
     }
+    await openAdvanced(page);
     await page.locator("#sort-date").selectOption("sentAt");
+    await openAdvanced(page);
     await page.locator('[data-date-order="project"]').click();
     await page.waitForFunction(() => document.querySelector('#req-grid .ag-center-cols-container .ag-row[row-index="0"]')?.textContent?.includes("REQ101"));
     assert.match(await firstRow.innerText(), /REQ101/);
+    await openAdvanced(page);
     await page.locator('[data-date-order="microservice"]').click();
     assert.equal(await page.locator('[data-date-order="project"]').innerText(), "↑");
     assert.equal(await page.locator('[data-date-order="microservice"]').innerText(), "↑");
     assert.match(await firstRow.innerText(), /REQ101/, "microservice starts with its own direction");
+    await openAdvanced(page);
     await page.locator('[data-date-order="project"]').click();
     await firstRow.locator("[data-copy=REQ103]").waitFor();
     assert.equal(await page.locator('[data-date-order="microservice"]').innerText(), "↑", "other order stays independent");
+    await openAdvanced(page);
     await page.locator("#sort-date").selectOption("checkedAt");
     await page.waitForFunction(() => document.querySelector('#req-grid .ag-center-cols-container .ag-row[row-index="0"]')?.textContent?.includes("REQ103"));
+    await openAdvanced(page);
     await page.locator('[data-date-order="date"]').click();
     await page.waitForFunction(() => document.querySelector('#req-grid .ag-center-cols-container .ag-row[row-index="0"]')?.textContent?.includes("REQ101"));
     assert.equal(await page.locator('[data-date-order="project"]').innerText(), "↓", "each date keeps its own direction");
+    await openAdvanced(page);
     await page.locator("#sort-date").selectOption("sentAt");
     await firstRow.locator("[data-copy=REQ103]").waitFor();
+    await openAdvanced(page);
     await page.locator('[data-date-order="project"]').click();
     await page.waitForFunction(() => document.querySelector('#req-grid .ag-center-cols-container .ag-row[row-index="0"]')?.textContent?.includes("REQ101"));
     await page.setViewportSize({ width: 390, height: 844 });
+    await openAdvanced(page);
     await project.click();
     const mobileMenu = await page.locator("#filter-project-options").boundingBox();
     assert.ok(mobileMenu && mobileMenu.width <= 390 && mobileMenu.x >= 0 && mobileMenu.x + mobileMenu.width <= 390);
@@ -906,6 +949,7 @@ test("stored conversation links and attachments remain safe and use the existing
     });
     await page.goto("http://grid.local/");
     await page.getByRole("button", { name: "Limpiar filtros" }).click();
+    await closeAdvanced(page);
     await page.getByRole("button", { name: "Ver detalles de REQ001" }).click();
     const dialog = page.getByRole("dialog", { name: "Información de la REQ" });
     const message = dialog.locator(".operations-message");
@@ -946,6 +990,7 @@ test("Operations replies stay first and blocked REQs stay last across sorts, fil
     await page.goto("http://grid.local/");
     await page.getByRole("button", { name: "Limpiar filtros" }).click();
     await page.locator("#advanced-filters > summary").click();
+    await openAdvanced(page);
     await page.locator("#filter-blocked").selectOption("hide");
     await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("11 de 12"));
     const visibleReqs = () => page.locator("#req-grid .ag-center-cols-container .ag-row:visible").evaluateAll((rows) =>
@@ -958,6 +1003,7 @@ test("Operations replies stay first and blocked REQs stay last across sorts, fil
     assert.deepEqual(await visibleReqs(), ["REQ003"], "replies occupy the first page before pagination");
     await page.getByRole("button", { name: "Previous Page" }).click();
     await page.waitForFunction(() => document.querySelector("#req-grid .ag-paging-row-summary-panel")?.textContent?.includes("1 a 10"));
+    await openAdvanced(page);
     await page.locator("#filter-blocked").selectOption("all");
     await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("12 de 12"));
     await page.locator('#req-grid .ag-center-cols-container .ag-row[row-index="2"] .req-copy').waitFor();
@@ -968,19 +1014,22 @@ test("Operations replies stay first and blocked REQs stay last across sorts, fil
     await page.locator('#req-grid .ag-center-cols-container .ag-row[row-index="11"] .req-copy').waitFor();
     assert.deepEqual(await visibleReqs(), ["REQ003", "REQ012"], "blocked rows follow all unblocked rows before pagination");
     await page.getByRole("button", { name: "Previous Page" }).click();
+    await openAdvanced(page);
     await page.locator('[data-date-order="date"]').click();
     await page.waitForFunction(() => document.querySelector('#req-grid .ag-center-cols-container .ag-row[row-index="0"]')?.textContent?.includes("REQ001"));
     assert.deepEqual((await visibleReqs()).slice(0, 2), ["REQ001", "REQ002"],
       "ascending date changes order within the priority group");
+    await openAdvanced(page);
     await page.locator("#filter-blocked").selectOption("only");
     await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("1 de 12"));
     assert.deepEqual(await visibleReqs(), ["REQ012"], "the blocked-only filter still works");
+    await openAdvanced(page);
     await page.locator("#filter-blocked").selectOption("all");
     await page.locator('#req-grid .ag-center-cols-container .ag-row[row-index="1"] .req-copy').waitFor();
     await page.locator('#req-grid .ag-header-cell-text').filter({ hasText: "REQ / Microservicio" }).click();
     assert.deepEqual((await visibleReqs()).slice(0, 2), ["REQ001", "REQ002"],
       "column sorting must also keep unlocked replies first");
-    await page.locator("#filter-req").fill("REQ011");
+    await page.locator("#filter-search").fill("REQ011");
     await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("1 de 12"));
     assert.deepEqual(await visibleReqs(), ["REQ011"], "priority must not bypass filtering");
   } finally {
@@ -1055,8 +1104,8 @@ test("AG Grid sorts and pages REQs without losing row actions or literal status"
     } }));
     await page.waitForFunction(() => document.querySelector("#monitor-time")?.textContent?.includes("Última revisión del monitor"),
       null, { timeout: 20_000 });
-    await page.locator("#req-grid .ag-header-cell[col-id=status] .ag-header-cell-filter-button").click();
-    await page.locator('.ag-popup input[aria-label="Filter Value"]').fill("Pending");
+    assert.equal(await page.locator("#req-grid .ag-header-cell-filter-button").count(), 0, "filters live in the toolbar only");
+    await page.locator("#filter-portal").selectOption({ label: "Pending" });
     await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("1 de 18"));
     assert.equal(await page.locator("#req-grid .ag-center-cols-container .ag-row:visible").count(), 1);
     assert.equal(await page.locator("#req-grid .ag-center-cols-container .ag-row:visible").first().innerText().then((s) => s.includes("REQ001")), true);
@@ -1108,6 +1157,7 @@ test("row actions link directly to recorded Azure pull requests beside the porta
     assert.equal((await derived.innerText()).trim(), "Abrir pull request");
     assert.equal(await page.locator("#actions-REQ003").getByRole("button", { name: "Editar enlace del PR" }).count(), 0);
     await page.keyboard.press("Escape");
+    await closeAdvanced(page);
     await page.getByRole("button", { name: "Ver detalles de REQ003" }).click();
     const info = page.getByRole("dialog", { name: "Información de la REQ" });
     const editLink = info.getByRole("button", { name: "Editar enlace del PR" });

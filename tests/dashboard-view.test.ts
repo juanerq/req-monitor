@@ -68,7 +68,7 @@ test("quick filters can be pinned, ordered, restored and persist; applied ones a
     assert.equal(await page.locator("#filter-type").inputValue(), "Type A", "hiding a filter keeps its value");
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Quitar filtro: Tipo de REQ" }).waitFor();
-    await page.getByText("Mostrando 2 de 3", { exact: true }).waitFor();
+    await page.getByText(/^Mostrando 2 de 3/).waitFor();
 
     const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("req-monitor:view:v1") ?? "null"));
     assert.deepEqual(saved.pinnedFilters.sort(), ["portal", "project"]);
@@ -107,6 +107,41 @@ test("summary indicators can be hidden and reordered without changing the data",
     await page.locator("#req-grid .ag-row").first().waitFor();
     assert.deepEqual(await summaryIds(page), ["pending", "all", "recent"]);
     assert.equal(await page.locator('[data-triage="due"] output').innerText(), "0", "a hidden indicator still computes its value");
+  } finally {
+    await browser.close();
+  }
+});
+
+test("redundant filters are gone, old saved preferences are cleaned and applied filters stay visible", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    await page.addInitScript(() => localStorage.setItem("req-monitor:view:v1", JSON.stringify({
+      filterOrder: ["req", "status", "project", "conversation"], pinnedFilters: ["req", "status", "project", "type"],
+      indicatorOrder: ["all"], visibleIndicators: ["all"],
+    })));
+    await open(page);
+    await page.locator("#req-grid .ag-row").first().waitFor();
+    for (const removed of ["#filter-req", "#filter-status"]) assert.equal(await page.locator(removed).count(), 0, `${removed} duplicated the search`);
+    assert.equal(await page.locator("#req-grid .ag-header-cell-filter-button").count(), 0, "column filters duplicated the toolbar");
+    assert.deepEqual(await quickIds(page), ["project", "type"], "stale ids are dropped, valid ones kept in order");
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("req-monitor:view:v1") ?? "null"));
+    assert.ok(saved === null || !JSON.stringify(saved).match(/"req"|"status"/), "nothing refers to removed filters");
+    await page.locator("#filter-search").fill("REQ002");
+    await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("1 de 3"));
+    assert.equal(await page.locator("#advanced-count").isHidden(), false, "the advanced filters flag what is applied in them");
+    await page.locator("#advanced-filters > summary").click();
+    const panel = page.locator("#advanced-filter-list");
+    const before = await page.locator("#req-grid").boundingBox();
+    assert.equal(await panel.isVisible(), true);
+    assert.equal((await page.locator("#req-grid").boundingBox())?.y, before?.y, "opening the panel never pushes the table");
+    assert.equal(await page.locator('label[for="filter-project"]').isVisible(), true, "advanced controls keep their labels");
+    await page.keyboard.press("Escape");
+    assert.equal(await panel.isVisible(), false);
+    assert.equal(await page.evaluate(() => document.activeElement?.tagName), "SUMMARY", "focus returns to the toggle");
+    await page.locator("#advanced-filters > summary").click();
+    await page.mouse.click(5, 5);
+    assert.equal(await panel.isVisible(), false, "clicking outside closes it");
   } finally {
     await browser.close();
   }
@@ -171,24 +206,55 @@ test("monitor status shows only real states, with a shape and a label, and detai
   }
 });
 
-test("the selection bar appears with a selection and execution actions live in the table toolbar", async () => {
+test("the run area keeps its size and place whatever is selected and says what each action runs", async () => {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
     await open(page);
     await page.locator("#req-grid .ag-row").first().waitFor();
+    const layout = () => page.evaluate(() => ["#req-grid", ".table-filter-actions", "#run-button", "#run-all-button", "#selection-bar", ".filter-bar"]
+      .map((selector) => { const r = document.querySelector(selector)!.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round); }));
+    const none = await layout();
     assert.equal(await page.locator("#selection-bar").isVisible(), false);
-    assert.equal(await page.locator("#run-button").isVisible(), false, "no selection action without a selection");
-    const runAll = page.getByRole("button", { name: "Ejecutar todas" });
+    const run = page.locator("#run-button");
+    assert.equal(await run.isVisible(), true, "the selection action is always in place");
+    assert.equal(await run.isDisabled(), true, "and disabled until something is selected");
+    assert.match(await run.getAttribute("title") ?? "", /Marca REQ en la tabla/);
+    const runAll = page.getByRole("button", { name: /Ejecutar todas/ });
     assert.match(await runAll.innerText(), /Ejecutar todas \(3\)/);
     assert.match(await runAll.getAttribute("title") ?? "", /sin importar los filtros ni la selección/);
-    assert.equal(await page.locator(".section-heading #run-all-button").count(), 0);
     assert.equal(await page.locator(".table-filter-actions #run-all-button").count(), 1);
+
     await page.locator("#req-grid .ag-row .ag-selection-checkbox").first().click();
     await page.locator("#selection-bar").waitFor();
-    assert.match(await page.locator("#selection-bar").innerText(), /1 seleccionada[\s\S]*Ejecutar selección/);
-    await page.getByRole("button", { name: "Quitar selección" }).click();
+    assert.equal(await page.locator("#selection-count").innerText(), "1 seleccionada");
+    assert.match(await run.innerText(), /Ejecutar selección \(1\)/);
+    assert.match(await run.getAttribute("title") ?? "", /solo las 1 REQ seleccionadas, aunque haya filtros/);
+    const afterSelect = await layout();
+    assert.deepEqual(afterSelect, none, `selecting changes nothing about where or how big things are ${JSON.stringify(none)} vs ${JSON.stringify(afterSelect)}`);
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector("#selection-bar")!).backgroundColor), "rgba(0, 0, 0, 0)",
+      "no colored background groups the selection actions");
+    const clear = page.getByRole("button", { name: "Quitar selección" });
+    assert.equal(await clear.innerText(), "", "an icon, named for assistive technology");
+    assert.equal(await clear.getAttribute("title"), "Quitar selección");
+    await page.locator("#req-grid .ag-row .ag-selection-checkbox").nth(1).click();
+    assert.deepEqual(await layout(), none);
+    await clear.click();
     await page.locator("#selection-bar").waitFor({ state: "hidden" });
+    assert.equal(await run.isDisabled(), true);
+    assert.deepEqual(await layout(), none, "clearing the selection leaves the layout untouched");
+
+    await page.locator("#filter-search").fill("service-1");
+    await page.waitForFunction(() => document.querySelector("#filter-count")?.textContent?.includes("1 de 3"));
+    assert.match(await page.locator("#filter-count").innerText(), /«Ejecutar todas» ignora los filtros/);
+    assert.match(await runAll.innerText(), /Ejecutar todas \(3\)/, "run-all still covers every monitored REQ");
+    const filtered = await layout();
+    assert.equal(filtered[1][3], none[1][3], "the toolbar keeps its height when filters apply");
+    assert.equal(filtered[2][0], none[2][0]);
+    assert.equal(await page.locator(".ag-row-selected").count(), 0);
+    await page.locator("#req-grid .ag-row .ag-selection-checkbox").first().click();
+    const background = await page.locator("#req-grid .ag-row-selected").first().evaluate((row) => getComputedStyle(row).backgroundColor);
+    assert.doesNotMatch(background, /^rgb\(48, 41, 81\)$/, "selected rows no longer use the strong purple");
     const add = await page.locator("#add-button").boundingBox();
     const direct = await page.locator("#lookup-button").boundingBox();
     assert.ok(add && direct && Math.abs(add.y - direct.y) < 4, "direct lookup sits next to Agregar REQ");

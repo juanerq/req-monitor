@@ -103,7 +103,7 @@ test("add-monitor form submits pasted REQs together and preserves the single-REQ
   assert.equal(calls.length, 2, "empty input must not send a batch");
 });
 
-test("REQ table uses AG Grid Community for sorting, column filtering and pagination", () => {
+test("REQ table uses AG Grid Community for sorting and pagination, with filtering only in the toolbar", () => {
   const html = fs.readFileSync("web/index.html", "utf8");
   assert.match(html, /src="\/ag-grid-community\.min\.js"/);
   assert.match(html, /id="req-grid"/);
@@ -121,7 +121,7 @@ test("REQ table uses AG Grid Community for sorting, column filtering and paginat
   assert.ok(options);
   assert.equal(options.pagination, true);
   assert.equal((options.defaultColDef as { sortable: boolean; filter: boolean }).sortable, true);
-  assert.equal((options.defaultColDef as { sortable: boolean; filter: boolean }).filter, true);
+  assert.equal((options.defaultColDef as { sortable: boolean; filter: boolean }).filter, false, "header filters duplicated the toolbar filters");
   assert.deepEqual(Array.from((options.columnDefs as { headerName: string; hide?: boolean }[])
     .filter((column) => !column.hide).map((column) => column.headerName)),
   ["REQ / Microservicio", "Conversación", "Portal", "Plazo", "Última actividad", "Acciones"]);
@@ -580,10 +580,10 @@ test("each execution action owns its loading mark, blocks duplicates and clears 
     selectedForTest: () => string[]; releaseForTest: () => void; failNextForTest: () => void };
   ui.stateForTest.dashboard = { reqs: ["REQ101", "REQ102", "REQ103"], lockedReqs: [], monitor: { activeTask: null }, schedule: { allowed: true } };
   ui.renderRowsForTest(["REQ101", "REQ102", "REQ103"], []);
-  assert.equal(bar.hidden, true, "no contextual bar without a selection");
+  assert.equal(bar.attrs["data-active"], "false", "the selection area stays in place and is only revealed by a selection");
   assert.equal(runAll.textContent, "Ejecutar todas (3)");
   grid.select("REQ102", "REQ103");
-  assert.equal(bar.hidden, false);
+  assert.equal(bar.attrs["data-active"], "true");
   assert.equal(count.textContent, "2 seleccionadas");
 
   const selected = ui.runSelectedForTest(ui.selectedForTest());

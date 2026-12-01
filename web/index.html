@@ -51,8 +51,7 @@
           <button type="button" data-triage="recent" aria-pressed="false" title="Últimos 7 días"><span>Respuesta reciente</span><output>—</output></button>
           <button type="button" data-triage="due" aria-pressed="false" title="Plazos vencidos, próximos en 24 horas o que vencen hoy"><span>Plazos en riesgo</span><output>—</output></button>
         </div>
-        <div id="live-progress" class="live-progress" role="status" aria-live="polite" hidden></div>
-        <div class="filter-bar" role="group" aria-label="Búsqueda y filtros rápidos">
+        <div class="filter-bar" role="group" aria-label="Búsqueda y filtros">
           <label class="workspace-search">
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
             <span class="sr-only">Buscar por REQ, proyecto o microservicio</span>
@@ -71,12 +70,10 @@
               <div id="filter-type-options" class="search-filter-options" role="listbox" aria-label="Tipos de REQ disponibles" hidden></div>
             </div>
           </div>
-          <button id="clear-filters-button" class="secondary" type="button" hidden>Limpiar filtros</button>
-        </div>
-        <div class="filter-tools">
+          <button id="clear-filters-button" class="ghost" type="button" hidden>Limpiar filtros</button>
           <details id="advanced-filters" class="advanced-filters">
-          <summary><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16l-6 7.5V19l-4-2v-4.5L4 5Z"/></svg>Filtros avanzados</summary>
-          <div id="advanced-filter-list" class="table-filters">
+            <summary><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16l-6 7.5V19l-4-2v-4.5L4 5Z"/></svg><span>Filtros avanzados</span><span id="advanced-count" class="count-badge" hidden></span></summary>
+            <div id="advanced-filter-list" class="table-filters">
           <label class="latest-req-filter"><input id="filter-latest-req" type="checkbox" checked>Solo la última REQ por microservicio y tipo</label>
           <div class="search-filter" data-filter="project" data-filter-item="project">
             <label for="filter-project" class="filter-label">Proyecto</label>
@@ -87,16 +84,6 @@
             <label for="filter-microservice" class="filter-label">Microservicio</label>
             <div class="search-filter-field has-date-order"><input id="filter-microservice" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-microservice-options" placeholder="Buscar o elegir" autocomplete="off"><button type="button" class="search-filter-toggle" data-filter-toggle="microservice" aria-label="Mostrar microservicios" title="Mostrar microservicios">⌄</button><button type="button" class="date-sort-button" data-date-order="microservice" aria-label="Ordenar por fecha desde Microservicio" title="Ordenar por fecha desde Microservicio">↓</button></div>
             <div id="filter-microservice-options" class="search-filter-options" role="listbox" aria-label="Microservicios disponibles" hidden></div>
-          </div>
-          <div class="search-filter" data-filter="req" data-filter-item="req">
-            <label for="filter-req" class="filter-label">REQ</label>
-            <div class="search-filter-field"><input id="filter-req" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-req-options" placeholder="Buscar o elegir" autocomplete="off"><button type="button" class="search-filter-toggle" data-filter-toggle="req" aria-label="Mostrar REQ" title="Mostrar REQ">⌄</button></div>
-            <div id="filter-req-options" class="search-filter-options" role="listbox" aria-label="REQ disponibles" hidden></div>
-          </div>
-          <div class="search-filter" data-filter="status" data-filter-item="status">
-            <label for="filter-status" class="filter-label">Estado del portal</label>
-            <div class="search-filter-field"><input id="filter-status" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-status-options" placeholder="Buscar o elegir" autocomplete="off"><button type="button" class="search-filter-toggle" data-filter-toggle="status" aria-label="Mostrar estados del portal" title="Mostrar estados del portal">⌄</button></div>
-            <div id="filter-status-options" class="search-filter-options" role="listbox" aria-label="Estados del portal disponibles" hidden></div>
           </div>
           <div class="filter-sort-control" data-filter-item="blocked"><label for="filter-blocked" class="filter-label">REQ bloqueadas</label><div class="filter-sort-field"><select id="filter-blocked">
               <option value="all" selected>Todas</option><option value="only">Solo bloqueadas</option><option value="hide">Ocultar bloqueadas</option>
@@ -115,17 +102,22 @@
           </div>
           </details>
         </div>
-        <div id="active-filters" class="active-filters" aria-label="Filtros aplicados"></div>
+        <div class="active-filters-row">
+          <div id="active-filters" class="active-filters" aria-label="Filtros aplicados"></div>
+        </div>
         <div class="table-wrap">
           <div class="table-filter-actions" role="toolbar" aria-label="Acciones de la tabla">
-            <p id="filter-count" class="filter-count" aria-live="polite"></p>
-            <div class="table-run-actions">
-              <div id="selection-bar" class="selection-bar" hidden>
-                <span id="selection-count" class="selection-count" role="status"></span>
-                <button id="run-button" class="primary" type="button" disabled>Ejecutar selección</button>
-                <button id="clear-selection-button" class="ghost" type="button">Quitar selección</button>
-              </div>
-              <button id="run-all-button" class="secondary" type="button" disabled>Ejecutar todas</button>
+            <div class="table-status">
+              <p id="filter-count" class="filter-count" aria-live="polite"></p>
+              <div id="live-progress" class="live-progress" role="status" aria-live="polite" hidden></div>
+            </div>
+            <div id="selection-bar" class="selection-status" data-active="false">
+              <span id="selection-count" class="selection-count" role="status"></span>
+              <button id="clear-selection-button" class="icon-action" type="button" aria-label="Quitar selección" title="Quitar selección"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+            </div>
+            <div class="table-run-actions" role="group" aria-label="Ejecutar REQ">
+              <button id="run-button" class="secondary run-action" type="button" disabled><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4.5v15l12-7.5-12-7.5Z"/></svg><span class="run-label">Ejecutar selección</span></button>
+              <button id="run-all-button" class="secondary run-action" type="button" disabled><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4.5v15l12-7.5-12-7.5Z"/></svg><span class="run-label">Ejecutar todas</span></button>
             </div>
           </div>
           <div id="req-grid" aria-label="Tabla de REQ monitoreadas"></div>

@@ -101,9 +101,9 @@ const elements = {
   detailsContent: document.querySelector("#req-details-content"),
   filterCount: document.querySelector("#filter-count"),
   clearFilters: document.querySelector("#clear-filters-button"),
-  tableFilters: Object.fromEntries(["project", "microservice", "req", "type", "status", "blocked", "reviewedDate", "createdDate"]
+  tableFilters: Object.fromEntries(["project", "microservice", "type", "blocked", "reviewedDate", "createdDate"]
     .map((field) => [field, document.querySelector(`#filter-${field === "reviewedDate" ? "reviewed-date" : field === "createdDate" ? "created-date" : field}`)])),
-  filterOptions: Object.fromEntries(["project", "microservice", "req", "type", "status"]
+  filterOptions: Object.fromEntries(["project", "microservice", "type"]
     .map((field) => [field, document.querySelector(`#filter-${field}-options`)])),
   sortDate: document.querySelector("#sort-date"),
   liveProgress: document.querySelector("#live-progress"),
@@ -457,6 +457,11 @@ function eligibleDashboardReqs() {
   return state.dashboard?.reqs.filter((req) => !locked.has(req)) ?? [];
 }
 
+function setRunLabel(button, text) {
+  const label = button.querySelector?.(".run-label");
+  if (label) label.textContent = text; else button.textContent = text;
+}
+
 function updateRunSelection() {
   const count = selectedReqs().length;
   const total = eligibleDashboardReqs().length;
@@ -465,11 +470,16 @@ function updateRunSelection() {
   const monitorRunning = monitor?.activeTask === "monitor" || monitor?.running === true;
   // The loading mark belongs only to the action this browser started, and ends with the run.
   if (!state.runRequestPending && !monitorRunning) state.runKind = null;
-  if (elements.selectionBar) elements.selectionBar.hidden = !count;
+  // The selection area keeps its size and place; it only becomes visible when something is selected.
+  elements.selectionBar?.setAttribute?.("data-active", String(count > 0));
   elements.selectionCount.textContent = count ? `${count} ${count === 1 ? "seleccionada" : "seleccionadas"}` : "";
   elements.run.disabled = !count || unavailable;
+  setRunLabel(elements.run, count ? `Ejecutar selección (${count})` : "Ejecutar selección");
+  elements.run.title = count
+    ? `Ejecuta solo las ${count} REQ seleccionadas, aunque haya filtros aplicados.`
+    : "Marca REQ en la tabla para ejecutar solo esas.";
   elements.runAll.disabled = !gridApi || !total || unavailable;
-  elements.runAll.textContent = total ? `Ejecutar todas (${total})` : "Ejecutar todas";
+  setRunLabel(elements.runAll, total ? `Ejecutar todas (${total})` : "Ejecutar todas");
   elements.runAll.title = total
     ? `Ejecuta las ${total} REQ monitoreadas y desbloqueadas, sin importar los filtros ni la selección.`
     : state.dashboard?.reqs.length ? "Todas las REQ están bloqueadas." : "No hay REQ monitoreadas.";
@@ -530,7 +540,10 @@ function closureBadge(result) {
 }
 
 function updateFilterCount(total, shown) {
-  if (elements.filterCount) elements.filterCount.textContent = `Mostrando ${shown} de ${total}`;
+  // When the table is narrowed, say what "Ejecutar todas" will still include.
+  if (elements.filterCount) {
+    elements.filterCount.textContent = `Mostrando ${shown} de ${total}${shown < total ? " · «Ejecutar todas» ignora los filtros" : ""}`;
+  }
 }
 
 function sortTimestamp(value) {
@@ -565,7 +578,6 @@ const filterLabels = {
   microservice: "Microservicio", req: "REQ", type: "Tipo de REQ", status: "Estado del portal",
   blocked: "REQ bloqueadas", reviewedDate: "Fecha de revisión", createdDate: "Fecha de creación",
 };
-const columnFilterLabels = { req: "REQ / Microservicio", conversationStatus: "Conversación", status: "Portal", deadline: "Plazo", activity: "Última actividad" };
 const primaryFilters = {
   search: document.querySelector("#filter-search"),
   conversation: document.querySelector("#filter-conversation"),
@@ -609,10 +621,9 @@ function renderTriage(rows) {
 
 // --- Personal view: which quick filters and summary indicators are shown, and in what order. ---
 const viewFilterDefs = [
-  { id: "conversation", label: "Conversación" }, { id: "portal", label: "Estado del portal (lista)" },
+  { id: "conversation", label: "Conversación" }, { id: "portal", label: "Estado del portal" },
   { id: "type", label: "Tipo de REQ" }, { id: "project", label: "Proyecto" },
-  { id: "microservice", label: "Microservicio" }, { id: "req", label: "REQ" },
-  { id: "status", label: "Estado del portal (búsqueda)" }, { id: "blocked", label: "REQ bloqueadas" },
+  { id: "microservice", label: "Microservicio" }, { id: "blocked", label: "REQ bloqueadas" },
   { id: "reviewedDate", label: "Fecha de revisión" }, { id: "createdDate", label: "Fecha de creación" },
 ];
 const viewIndicatorDefs = [
@@ -652,8 +663,13 @@ function normalizeViewPrefs(raw: any) {
 let viewPrefs = defaultViewPrefs();
 
 function loadViewPrefs() {
-  try { return normalizeViewPrefs(JSON.parse(localStorage.getItem(VIEW_PREFS_KEY) ?? "null")); }
-  catch { return defaultViewPrefs(); }
+  try {
+    const stored = localStorage.getItem(VIEW_PREFS_KEY);
+    const prefs = normalizeViewPrefs(JSON.parse(stored ?? "null"));
+    // Preferences that still name a removed filter are rewritten once, so nothing stale lingers.
+    if (stored !== null && stored !== JSON.stringify(prefs)) localStorage.setItem(VIEW_PREFS_KEY, JSON.stringify(prefs));
+    return prefs;
+  } catch { return defaultViewPrefs(); }
 }
 
 function saveViewPrefs() {
@@ -802,12 +818,17 @@ function renderFilterChips() {
       return [[key, filterLabels[key], input.selectedOptions?.[0]?.textContent || input.value]];
     });
   if (latestReqFilter?.checked) filters.push(["latestReq", "Última REQ por microservicio y tipo", ""]);
-  for (const key of Object.keys(gridApi?.getFilterModel?.() ?? {})) {
-    if (columnFilterLabels[key]) filters.push([`column:${key}`, columnFilterLabels[key], ""]);
-  }
   if (selectedTriage !== "all") filters.unshift(["triage", triageLabels[selectedTriage], ""]);
   // Clearing only makes sense when something is applied, wherever its control currently lives.
   if (elements.clearFilters) elements.clearFilters.hidden = filters.length === 0;
+  const hiddenCount = filters.filter(([key]) => key === "latestReq" ||
+    document.querySelector(`[data-filter-item="${key}"]`)?.closest?.("#advanced-filter-list")).length;
+  const badge = document.querySelector("#advanced-count");
+  if (badge) {
+    badge.hidden = hiddenCount === 0;
+    badge.textContent = String(hiddenCount);
+    badge.setAttribute?.("aria-label", `${hiddenCount} ${hiddenCount === 1 ? "filtro aplicado" : "filtros aplicados"}`);
+  }
   const markup = filters.map(([key, label, value]) =>
     `<button type="button" class="filter-chip" data-remove-filter="${key}" aria-label="Quitar filtro: ${escapeHtml(label)}">${escapeHtml(label)}${value ? `: <span>${escapeHtml(value)}</span>` : ""}<b aria-hidden="true">×</b></button>`).join("");
   if (container.dataset.markup !== markup) {
@@ -830,7 +851,7 @@ function matchesTableFilters(data) {
     (!primaryFilters.conversation?.value || primaryFilters.conversation.value === data.conversationStatus) &&
     (!primaryFilters.portal?.value || primaryFilters.portal.value === data.status) && matchesTriage(data, selectedTriage) &&
     includes("project", data.project) && includes("microservice", data.microservices) &&
-    includes("req", data.req) && includes("type", data.requestType) && includes("status", data.status) &&
+    includes("type", data.requestType) &&
     (!filters.reviewedDate?.value || colombiaDate(data.dateSort.checkedAt) === filters.reviewedDate.value) &&
     (!filters.createdDate?.value || colombiaDate(data.dateSort.sentAt) === filters.createdDate.value) &&
     (blocked !== "only" || data.locked) && (blocked !== "hide" || !data.locked);
@@ -839,7 +860,7 @@ function matchesTableFilters(data) {
 elements.tableFilters.reviewedDate.value = colombiaDate(Date.now());
 let reviewDateFollowsToday = true;
 
-const searchableFilterFields = ["project", "microservice", "req", "type", "status"];
+const searchableFilterFields = ["project", "microservice", "type"];
 const searchChoices: Record<string, string[]> = {};
 const visibleSearchChoices: Record<string, string[]> = {};
 let availableFilterRows = [];
@@ -886,9 +907,7 @@ function updateFilterOptions(rows) {
     project: rows.map((row) => row.project.replace(/ \(inferido\)$/, "")),
     microservice: projectRows.flatMap((row) => Array.isArray(row.result?.microservices)
       ? row.result.microservices.filter((name) => typeof name === "string" && name.trim()).map((name) => name.trim()) : []),
-    req: projectRows.map((row) => row.req),
     type: projectRows.map((row) => row.requestType),
-    status: rows.map((row) => row.status),
   };
   for (const [field, options] of Object.entries(values)) {
     searchChoices[field] = [...new Set(options.filter(Boolean))]
@@ -950,7 +969,7 @@ const gridOptions = {
   theme: typeof agGrid !== "undefined" ? agGrid.themeQuartz.withParams({
     accentColor: "var(--accent)", backgroundColor: "var(--surface)", foregroundColor: "var(--text)",
     headerBackgroundColor: "var(--surface-raised)", headerTextColor: "var(--muted)", borderColor: "var(--line)",
-    rowHoverColor: "var(--hover)", selectedRowBackgroundColor: "var(--selected)",
+    rowHoverColor: "var(--hover)", selectedRowBackgroundColor: "color-mix(in srgb, var(--accent) 8%, var(--surface))",
     fontFamily: "inherit", fontSize: 14, spacing: 6,
   }) : undefined,
   postSortRows: ({ nodes }) => {
@@ -1016,7 +1035,8 @@ const gridOptions = {
         </div>`;
       } },
   ],
-  defaultColDef: { sortable: true, filter: true, resizable: true, suppressKeyboardEvent: ({ event }) =>
+  // Filtering lives in the toolbar only: header filters repeated the same criteria with a second, hidden UI.
+  defaultColDef: { sortable: true, filter: false, resizable: true, suppressKeyboardEvent: ({ event }) =>
     event.target instanceof HTMLElement && Boolean(event.target.closest("button, a, [popover]")) },
   onCellKeyDown: ({ event }) => {
     if (event.key !== "Enter" || !event.target.matches(".ag-cell")) return;
@@ -2057,7 +2077,6 @@ document.querySelector("#active-filters").addEventListener("click", async (event
   if (!key) return;
   if (key === "triage") selectedTriage = "all";
   else if (key === "latestReq" && latestReqFilter) latestReqFilter.checked = false;
-  else if (key.startsWith("column:")) await gridApi?.setColumnFilterModel(key.slice(7), null);
   else {
     const input = primaryFilters[key] ?? elements.tableFilters[key];
     if (!input) return;
@@ -2282,7 +2301,21 @@ document.querySelector("#settings-tabs").addEventListener("keydown", (event: Key
 });
 
 document.querySelector("#settings-button").addEventListener("click", () => openSettings());
-document.querySelector("#customize-view-button").addEventListener("click", () => openSettings("view"));
+document.querySelector("#customize-view-button").addEventListener("click", () => {
+  (document.querySelector("#advanced-filters") as HTMLDetailsElement).open = false;
+  openSettings("view");
+});
+
+// The advanced filters float over the table instead of pushing it down; they close like any popover.
+const advancedFilters = document.querySelector("#advanced-filters") as HTMLDetailsElement;
+document.addEventListener("pointerdown", (event) => {
+  if (advancedFilters.open && !advancedFilters.contains(event.target as Node)) advancedFilters.open = false;
+});
+advancedFilters.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || openSearchField) return;
+  advancedFilters.open = false;
+  (advancedFilters.querySelector("summary") as HTMLElement).focus();
+}, true);
 document.querySelector("#settings-close").addEventListener("click", closeSettings);
 settingsDialog.addEventListener("cancel", (event) => { if (!canLeaveSettings()) event.preventDefault(); });
 settingsDialog.addEventListener("close", () => {
