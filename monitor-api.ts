@@ -14,6 +14,9 @@ import { readMonitorProgress } from "./monitor-progress.js";
 import { eligibleReqs, isValidReviewTime, lockedReqs } from "./finalized-req-lock.js";
 import { repositoryRequestMicroservices } from "./req-details.js";
 import { closureOutcome } from "./closure-outcome.js";
+import { createBackupApi } from "./backup-api.js";
+import { DriveLink, GoogleDrive, type DriveStore } from "./backup-drive.js";
+import { BackupService } from "./backup-service.js";
 import { commentCalendarDate, deriveCommentCycle, parseDateOnlyDeadline, type CycleComment } from "./deadline.js";
 
 loadAuthEnvironment();
@@ -47,6 +50,24 @@ const SETTINGS_FILE = path.resolve(
 const LEGACY_API_TOKEN_FILE = path.join(path.dirname(REQ_FILE), "api-token");
 const AUTH_FILE = authFilePath();
 const portalRouting = new PortalRouting(AUTH_FILE);
+const BACKUP_DIR = path.resolve(process.env.BACKUP_DIR ?? path.join(path.dirname(REQ_FILE), "backups"));
+
+const backupService = new BackupService({
+  layout: { reqsFile: REQ_FILE, settingsFile: SETTINGS_FILE, artifactsDir: ARTIFACTS_DIR, authDir: path.dirname(AUTH_FILE) },
+  directory: BACKUP_DIR,
+  appVersion: (() => {
+    try { return String(JSON.parse(fs.readFileSync("package.json", "utf8")).version ?? "unknown"); } catch { return "unknown"; }
+  })(),
+  remote: () => (driveLink.connected() ? drive : null),
+  isBusy: () => Boolean(child || activeTask),
+});
+// Drive credentials live in the private backups directory, never inside the archives themselves.
+const driveStore: DriveStore = {
+  read: () => backupService.readConfig().drive,
+  write: (next) => backupService.writeConfig({ ...backupService.readConfig(), drive: next }),
+};
+const drive = new GoogleDrive(driveStore);
+const driveLink = new DriveLink(driveStore);
 
 function portalAuthStatus() {
   const accounts = listPortalAccounts(AUTH_FILE);
@@ -796,8 +817,29 @@ async function runInitialQueries(): Promise<void> {
   }
 }
 
+function isDashboardRequest(request: IncomingMessage): boolean {
+  const host = request.headers.host ?? "";
+  const origin = request.headers.origin;
+  const peer = request.socket.remoteAddress?.replace(/^::ffff:/, "");
+  const trustedPeer = peer && (peer === "127.0.0.1" || peer === "::1" || peer === teamsDockerGateway);
+  if (!trustedPeer || !/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(host)) return false;
+  return request.method === "GET" || origin === `http://${host}` || origin === `https://${host}`;
+}
+
+function afterBackupRestore(): void {
+  loadRuntimeSettings();
+  const settings = readSettings();
+  if (settings.intervalMinutes !== undefined) intervalMinutes = settings.intervalMinutes;
+  scheduleNextMonitor();
+}
+
+const backupApi = createBackupApi({
+  service: backupService, link: driveLink, json, readJson: readBody, isDashboardRequest, afterRestore: afterBackupRestore,
+});
+
 async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
   const url = new URL(request.url ?? "/", `http://${HOST}:${PORT}`);
+  if (await backupApi(request, response, url)) return;
   if (request.method === "GET" && url.pathname === "/") {
     serveWeb(response, "index.html", "text/html; charset=utf-8");
     return;
@@ -1081,11 +1123,13 @@ async function main(): Promise<void> {
       scheduleNextMonitor();
     }
     if (RUN_ON_START) setTimeout(() => runScheduledMonitor(true), 2_000);
+    backupService.start();
   });
 
   const shutdown = (): void => {
     shuttingDown = true;
     if (nextMonitorTimer) clearTimeout(nextMonitorTimer);
+    backupService.stop();
     child?.kill("SIGTERM");
     server.close(() => process.exit(0));
   };
