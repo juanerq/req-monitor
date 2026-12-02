@@ -235,7 +235,10 @@ function uniqueAttachments(attachments: Attachment[]): Attachment[] {
   return [...unique.values()];
 }
 
-async function openReq(page: Page, req: string): Promise<void> {
+type LookupStage = "search" | "detail" | "read";
+
+async function openReq(page: Page, req: string, setStage: (stage: LookupStage) => void): Promise<void> {
+  setStage("search");
   await page.goto(APP_URL, { waitUntil: "domcontentloaded", timeout: 60_000 });
   await page.waitForTimeout(2_000);
   await assertAuthenticated(page);
@@ -258,6 +261,7 @@ async function openReq(page: Page, req: string): Promise<void> {
     .last();
   await searchButton.click();
 
+  // Match the complete ID even when the portal includes a label such as "Solicitud: REQ123".
   const requested = page.getByText(new RegExp(`\\b${req}\\b`, "i"));
   const noResults = page.getByText(/^(?:no (?:se )?(?:encontraron|encontr[oó]) (?:resultados|solicitudes)|sin resultados|no (?:results|requests) found)[.!]?$/i);
   const login = page.locator('input[type="password"]:visible');
@@ -272,13 +276,19 @@ async function openReq(page: Page, req: string): Promise<void> {
     throw new PortalLookupError("not-found", "La REQ no apareció en los resultados");
   }
 
-  const detailsLinks = page
-    .getByRole("link", { name: /^(detalles|details)$/i })
-    .or(page.locator('a[href*="#/events/details"]'));
+  setStage("detail");
   const matchingRows = page.getByRole("row").filter({ has: requested });
   const rowLinks = matchingRows.getByRole("link", { name: /^(detalles|details)$/i })
-    .or(matchingRows.locator('a[href*="#/events/details"]')).filter({ visible: true });
-  const details = await rowLinks.count() ? rowLinks : detailsLinks.filter({ visible: true });
+    .or(matchingRows.locator('a[href*="#/events/details"]'));
+  // The global search also renders cards without row semantics. Do not fall back to links from
+  // other results: their detail buttons have the same name.
+  const cardValues = page.locator("dwp-global-search-item-value");
+  const detailRoute = 'a[href*="#/events/details"]';
+  const otherReq = page.getByText(new RegExp(`\\b(?!${req}\\b)REQ\\d+\\b`, "i")).filter({ visible: true });
+  const matchingCards = cardValues.filter({ visible: true, has: requested })
+    .locator('xpath=ancestor::div[.//a[contains(@href, "#/events/details")]][1]')
+    .filter({ hasNot: cardValues.filter({ has: otherReq }) });
+  const details = rowLinks.or(matchingCards.locator(detailRoute)).filter({ visible: true });
   if ((await details.count()) !== 1) {
     throw new Error("No se pudo abrir el detalle de la REQ");
   }
@@ -474,7 +484,7 @@ async function createDetailUrl(page: Page): Promise<string | null> {
   }
 }
 
-async function inspectReq(page: Page, req: string): Promise<ReqResult> {
+async function inspectReq(page: Page, req: string, setStage: (stage: LookupStage) => void): Promise<ReqResult> {
   const apiAttachments: Attachment[] = [];
   const onResponse = async (response: import("playwright").Response): Promise<void> => {
     const contentType = response.headers()["content-type"] ?? "";
@@ -488,7 +498,8 @@ async function inspectReq(page: Page, req: string): Promise<ReqResult> {
   page.on("response", onResponse);
 
   try {
-    await openReq(page, req);
+    await openReq(page, req, setStage);
+    setStage("read");
     const data = await extractFromDom(page);
     const detailUrl = await createDetailUrl(page);
     const requester = normalizeName(data.details.requester);
@@ -544,7 +555,7 @@ async function main(): Promise<void> {
     throw new Error(`No existe ${AUTH_FILE}. Ejecuta: pnpm run auth`);
   }
 
-  const browser = await chromium.launch({ headless: !options.headed });
+  const browser = await chromium.launch({ headless: !options.headed, handleSIGTERM: true });
   try {
     const contextFor = (file?: string) => browser.newContext({
       locale: "es-CO", timezoneId: "America/Bogota",
@@ -570,6 +581,7 @@ async function main(): Promise<void> {
       console.log(`Consultando ${req}...`);
       let failed = false;
       let accessExpired = false;
+      let lookupStage: LookupStage = "search";
       try {
         results.push(await routing.search(req, accounts, async (account) => {
           let page = pages.get(account.id);
@@ -577,11 +589,12 @@ async function main(): Promise<void> {
             page = await (await contextFor(account.file)).newPage();
             pages.set(account.id, page);
           }
-          return inspectReq(page, req);
+          return inspectReq(page, req, (stage) => { lookupStage = stage; });
         }));
       } catch (error) {
         failed = true;
         const message = error instanceof Error ? error.message : String(error);
+        if (process.env.MONITOR_QUERY_DIAGNOSTICS === "1") console.error(`[query-stage:${lookupStage}]`);
         results.push({
           req,
           checkedAt: new Date().toISOString(),

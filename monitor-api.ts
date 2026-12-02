@@ -82,6 +82,12 @@ const PORTAL_ORIGIN = new URL(APP_URL).origin;
 const REQ_PATTERN = /^REQ\d+$/i;
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_QUERY_REQS = 10;
+const QUERY_REQ_BUDGET_MS = 180_000;
+const QUERY_TIMEOUT_MESSAGE = "La consulta superó el tiempo límite. Intenta nuevamente.";
+
+class QueryTimeoutError extends Error {
+  constructor() { super(QUERY_TIMEOUT_MESSAGE); }
+}
 const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 const INTERVAL_MINUTES = Number(process.env.MONITOR_INTERVAL_MINUTES ?? "15");
 const RUN_ON_START = process.env.MONITOR_RUN_ON_START !== "false";
@@ -736,34 +742,58 @@ async function queryReqs(reqs: string[]): Promise<unknown[]> {
   if (child || activeTask) throw new Error("El monitor está ocupado");
   fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
   const output = path.join(ARTIFACTS_DIR, `manual-query-${Date.now()}-${randomBytes(8).toString("hex")}.json`);
-  const tsxCli = path.resolve("node_modules/tsx/dist/cli.mjs");
-  const args = [tsxCli, "check-req.ts", ...reqs.flatMap((req) => ["--req", req]), "--output", output];
+  const args = ["--import", "tsx", "check-req.ts", ...reqs.flatMap((req) => ["--req", req]), "--output", output];
   let stderr = "";
   activeTask = "query";
 
   return new Promise((resolve, reject) => {
-    child = spawn(process.execPath, args, {
+    const query = spawn(process.execPath, args, {
       cwd: process.cwd(),
-      env: process.env,
+      env: { ...process.env, MONITOR_QUERY_DIAGNOSTICS: "1" },
       stdio: ["ignore", "ignore", "pipe"],
     });
-    child.stderr?.on("data", (chunk: Buffer | string) => {
-      stderr += chunk.toString();
+    child = query;
+    let timedOut = false;
+    let escalation: ReturnType<typeof setTimeout> | undefined;
+    let forceExit: ReturnType<typeof setTimeout> | undefined;
+    const watchdog = setTimeout(() => {
+      timedOut = true;
+      query.kill("SIGTERM");
+      // Playwright handles SIGTERM in this worker. A second SIGTERM forces its browser
+      // process tree to close before the API resorts to killing the worker itself.
+      escalation = setTimeout(() => {
+        query.kill("SIGTERM");
+        forceExit = setTimeout(() => query.kill("SIGKILL"), 5_000);
+      }, 5_000);
+    }, QUERY_REQ_BUDGET_MS * reqs.length);
+    query.stderr?.on("data", (chunk: Buffer | string) => {
+      stderr = (stderr + chunk.toString()).slice(-16_384);
     });
     let spawnError: Error | undefined;
-    child.on("error", (error) => { spawnError = error; });
-    child.on("close", () => {
+    query.on("error", (error) => { spawnError = error; });
+    query.on("close", () => {
+      clearTimeout(watchdog);
+      if (escalation) clearTimeout(escalation);
+      if (forceExit) clearTimeout(forceExit);
       child = null;
       activeTask = null;
       try {
+        if (timedOut) throw new QueryTimeoutError();
         if (spawnError) throw spawnError;
         if (!fs.existsSync(output)) {
-          throw new Error(stderr.trim() || "La consulta no produjo resultados");
+          if (/^(?:Error: )?No existe [^\r\n]+\. Ejecuta: pnpm run auth$/m.test(stderr)) {
+            throw new Error("No existe sesión MiAsistencia360; usa Acceso");
+          }
+          throw new Error("La consulta no produjo resultados");
         }
         const value = JSON.parse(fs.readFileSync(output, "utf8")) as unknown;
         if (!Array.isArray(value)) throw new Error("Resultado de consulta inválido");
+        for (const [, stage] of stderr.matchAll(/^\[query-stage:(search|detail|read)\]$/gm)) {
+          console.warn(`[consulta] resultado con error; etapa=${stage}`);
+        }
         resolve(value);
       } catch (error) {
+        console.warn(`[consulta] no completada; causa=${timedOut ? "timeout" : "worker"}`);
         reject(error);
       } finally {
         fs.rmSync(output, { force: true });
@@ -801,8 +831,9 @@ async function runInitialQueries(): Promise<void> {
   let results: unknown[];
   try {
     results = await queryReqs(reqs);
-  } catch {
-    results = [];
+  } catch (error) {
+    const message = error instanceof QueryTimeoutError ? QUERY_TIMEOUT_MESSAGE : "No se pudo completar la consulta inicial";
+    results = reqs.map((req) => ({ req, checkedAt: new Date().toISOString(), error: message }));
   }
   if (shuttingDown) return;
 
@@ -1088,7 +1119,12 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
     if (reqs.length > MAX_QUERY_REQS) {
       throw new Error(`Puedes consultar máximo ${MAX_QUERY_REQS} REQ a la vez`);
     }
-    json(response, 200, { results: await queryReqs(reqs) });
+    try {
+      json(response, 200, { results: await queryReqs(reqs) });
+    } catch (error) {
+      if (!(error instanceof QueryTimeoutError)) throw error;
+      json(response, 504, { error: error.message });
+    }
     return;
   }
   if (request.method === "POST" && url.pathname === "/api/attachments/download") {

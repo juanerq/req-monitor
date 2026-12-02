@@ -171,21 +171,41 @@
 
           <div class="settings-content" id="settings-content">
             <section role="tabpanel" id="settings-panel-view" aria-labelledby="settings-tab-view" tabindex="-1" data-settings-panel="view">
-              <header class="panel-header"><h3>Apariencia y vista</h3><p>Elegí qué ver en la pantalla principal. Los cambios se guardan solos.</p></header>
-              <div class="settings-columns">
-                <section class="settings-card" aria-labelledby="view-filters-title">
-                  <h4 id="view-filters-title">Filtros rápidos <button type="button" class="help" data-help="help-filters" aria-expanded="false" aria-controls="help-filters" aria-label="Ayuda sobre los filtros rápidos"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/></svg></button></h4>
-                  <p id="help-filters" class="help-text" hidden>Los filtros fijados aparecen en la barra principal. Los demás siguen disponibles en «Filtros». Los filtros aplicados siempre se muestran como etiquetas.</p>
-                  <ol id="view-filter-list" class="view-list"></ol>
+              <header class="panel-header">
+                <h3>Apariencia y vista</h3>
+                <p id="view-reorder-hint">Arrastra el asa o actívala para elegir una posición. Los cambios se guardan automáticamente.</p>
+              </header>
+              <div class="view-columns">
+                <section class="view-group" aria-labelledby="view-filters-title">
+                  <div class="view-group-heading">
+                    <h4 id="view-filters-title">Filtros rápidos</h4>
+                    <span id="view-filter-count" class="view-count"></span>
+                  </div>
+                  <p id="view-filter-hint">Si los desactivas, quedan en Filtros avanzados.</p>
+                  <ol id="view-filter-list" class="view-list" role="list" aria-labelledby="view-filters-title"></ol>
                 </section>
-                <section class="settings-card" aria-labelledby="view-indicators-title">
-                  <h4 id="view-indicators-title">Indicadores de resumen <button type="button" class="help" data-help="help-indicators" aria-expanded="false" aria-controls="help-indicators" aria-label="Ayuda sobre los indicadores de resumen"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/></svg></button></h4>
-                  <p id="help-indicators" class="help-text" hidden>Ocultar un indicador no cambia los datos ni el monitor.</p>
-                  <ol id="view-indicator-list" class="view-list"></ol>
+                <section class="view-group" aria-labelledby="view-indicators-title">
+                  <div class="view-group-heading">
+                    <h4 id="view-indicators-title">Indicadores</h4>
+                    <span id="view-indicator-count" class="view-count"></span>
+                  </div>
+                  <p id="view-indicator-hint">Activa los que quieras ver en el resumen.</p>
+                  <ol id="view-indicator-list" class="view-list" role="list" aria-labelledby="view-indicators-title"></ol>
                 </section>
               </div>
-              <div class="panel-actions"><button id="view-reset" class="ghost" type="button">Restablecer valores predeterminados</button></div>
+              <div class="panel-actions"><button id="view-reset" class="ghost" type="button">Restablecer vista</button></div>
               <p id="view-status" class="sr-only" role="status"></p>
+              <dialog id="view-position-dialog" aria-labelledby="view-position-title">
+                <form id="view-position-form">
+                  <h4 id="view-position-title"></h4>
+                  <label for="view-position">Nueva posición</label>
+                  <select id="view-position" autofocus></select>
+                  <div class="panel-actions">
+                    <button id="view-position-cancel" class="ghost" type="button">Cancelar</button>
+                    <button class="secondary" type="submit">Mover</button>
+                  </div>
+                </form>
+              </dialog>
             </section>
 
             <section role="tabpanel" id="settings-panel-monitoring" aria-labelledby="settings-tab-monitoring" tabindex="-1" data-settings-panel="monitoring" hidden>

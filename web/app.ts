@@ -146,10 +146,7 @@ const actionIcons = {
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   warning: '<path d="M12 4 3 20h18L12 4Z"/><path d="M12 10v4m0 3h.01"/>',
-  pin: '<path d="M12 17v5M9 3h6l-1 6 3 3H7l3-3-1-6Z"/>',
-  eye: '<path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6Z"/><circle cx="12" cy="12" r="2.5"/>',
-  up: '<path d="m6 15 6-6 6 6"/>',
-  down: '<path d="m6 9 6 6 6-6"/>',
+  grip: '<path d="M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01" stroke-width="3"/>',
 };
 
 function actionIcon(name) {
@@ -721,92 +718,77 @@ function applyIndicatorLayout() {
   strip.style?.setProperty?.("--triage-columns", String(Math.max(visible, 1)));
 }
 
-function moveInOrder(order: string[], active: string[], id: string, delta: number) {
-  const list = order.filter((entry) => active.includes(entry));
-  const target = list[list.indexOf(id) + delta];
-  if (!target) return order;
-  const next = [...order];
-  const [a, b] = [next.indexOf(id), next.indexOf(target)];
-  [next[a], next[b]] = [next[b], next[a]];
-  return next;
-}
+const viewGroups = {
+  filter: { defs: viewFilterDefs, order: "filterOrder", active: "pinnedFilters", apply: applyViewLayout },
+  indicator: { defs: viewIndicatorDefs, order: "indicatorOrder", active: "visibleIndicators", apply: applyIndicatorLayout },
+} as const;
+type ViewKind = keyof typeof viewGroups;
 
-function viewRow(kind: "filter" | "indicator", def, activeIds: string[], active: boolean) {
+function viewRow(kind: ViewKind, def: { id: string; label: string }, active: boolean) {
   const row = document.createElement("li");
   row.dataset.viewId = def.id;
-  const toggle = document.createElement("button");
-  toggle.type = "button";
-  toggle.className = "view-toggle";
-  toggle.dataset.viewAction = "toggle";
-  toggle.setAttribute("aria-pressed", String(active));
-  const verb = kind === "filter" ? "Fijar" : "Mostrar";
-  toggle.innerHTML = `${actionIcon(kind === "filter" ? "pin" : "eye")}<span>${verb}</span><span class="sr-only"> «${escapeHtml(def.label)}» ${kind === "filter" ? "en la barra principal" : "en el resumen"}</span>`;
-  const name = document.createElement("span");
+  const handle = document.createElement("button");
+  handle.type = "button";
+  handle.className = "view-handle";
+  handle.draggable = true;
+  handle.setAttribute("aria-label", `Reordenar ${def.label}`);
+  handle.setAttribute("aria-haspopup", "dialog");
+  handle.title = `Reordenar ${def.label}`;
+  handle.innerHTML = actionIcon("grip");
+  const name = document.createElement("label");
   name.className = "view-name";
   name.textContent = def.label;
-  const badge = document.createElement("span");
-  badge.className = "view-state";
-  badge.textContent = active ? (kind === "filter" ? "Fijado" : "Visible") : (kind === "filter" ? "En filtros avanzados" : "Oculto");
-  row.append(toggle, name, badge);
-  if (active) {
-    const position = activeIds.indexOf(def.id);
-    for (const [action, delta, label] of [["up", -1, "Subir"], ["down", 1, "Bajar"]] as const) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "icon-action view-move";
-      button.dataset.viewAction = action;
-      button.setAttribute("aria-label", `${label} ${def.label}`);
-      button.title = label;
-      button.disabled = position + delta < 0 || position + delta >= activeIds.length;
-      button.innerHTML = actionIcon(action);
-      row.append(button);
-    }
-  }
+  const toggle = document.createElement("input");
+  toggle.id = `view-${kind}-${def.id}`;
+  toggle.type = "checkbox";
+  toggle.setAttribute("role", "switch");
+  toggle.setAttribute("aria-describedby", `view-${kind}-hint`);
+  toggle.checked = active;
+  name.htmlFor = toggle.id;
+  const control = document.createElement("span");
+  control.className = "switch";
+  const track = document.createElement("span");
+  track.className = "switch-track";
+  track.setAttribute("aria-hidden", "true");
+  control.append(toggle, track);
+  row.append(handle, name, control);
   return row;
 }
 
-function renderViewDialog(focus?: { id: string; action: string; list: string }) {
-  const filterList = document.querySelector("#view-filter-list");
-  const indicatorList = document.querySelector("#view-indicator-list");
-  if (!filterList?.replaceChildren || !indicatorList?.replaceChildren) return;
-  const pinnedOrder = viewPrefs.filterOrder.filter((id) => viewPrefs.pinnedFilters.includes(id));
-  filterList.replaceChildren(...viewPrefs.filterOrder.map((id) => viewRow("filter",
-    viewFilterDefs.find((def) => def.id === id), pinnedOrder, viewPrefs.pinnedFilters.includes(id))));
-  const shownOrder = viewPrefs.indicatorOrder.filter((id) => viewPrefs.visibleIndicators.includes(id));
-  indicatorList.replaceChildren(...viewPrefs.indicatorOrder.map((id) => viewRow("indicator",
-    viewIndicatorDefs.find((def) => def.id === id), shownOrder, viewPrefs.visibleIndicators.includes(id))));
-  if (focus) {
-    const list = focus.list === "filter" ? filterList : indicatorList;
-    const target = list.querySelector(`[data-view-id="${focus.id}"] [data-view-action="${focus.action}"]:not(:disabled)`) ??
-      list.querySelector(`[data-view-id="${focus.id}"] [data-view-action="toggle"]`);
-    target?.focus();
+function updateViewCount(kind: ViewKind) {
+  const group = viewGroups[kind];
+  const count = document.querySelector(`#view-${kind}-count`);
+  count.textContent = `${viewPrefs[group.active].length} de ${group.defs.length}`;
+}
+
+function renderViewDialog() {
+  for (const kind of ["filter", "indicator"] as const) {
+    const group = viewGroups[kind];
+    const list = document.querySelector(`#view-${kind}-list`);
+    if (!list?.replaceChildren) continue;
+    list.replaceChildren(...viewPrefs[group.order].map((id) =>
+      viewRow(kind, group.defs.find((def) => def.id === id)!, viewPrefs[group.active].includes(id))));
+    updateViewCount(kind);
   }
 }
 
-function changeView(kind: "filter" | "indicator", id: string, action: string) {
-  const defs = kind === "filter" ? viewFilterDefs : viewIndicatorDefs;
-  const label = defs.find((def) => def.id === id)?.label ?? id;
-  const activeKey = kind === "filter" ? "pinnedFilters" : "visibleIndicators";
-  const orderKey = kind === "filter" ? "filterOrder" : "indicatorOrder";
-  let message = "";
-  if (action === "toggle") {
-    const active = viewPrefs[activeKey].includes(id);
-    viewPrefs[activeKey] = active ? viewPrefs[activeKey].filter((entry) => entry !== id) : [...viewPrefs[activeKey], id];
-    message = kind === "filter"
-      ? `${label} ${active ? "ahora está en Filtros avanzados" : "fijado en la barra principal"}`
-      : `${label} ${active ? "oculto" : "visible"}`;
-  } else {
-    const delta = action === "up" ? -1 : 1;
-    viewPrefs[orderKey] = moveInOrder(viewPrefs[orderKey], viewPrefs[activeKey], id, delta);
-    const position = viewPrefs[orderKey].filter((entry) => viewPrefs[activeKey].includes(entry)).indexOf(id) + 1;
-    message = `${label} en la posición ${position} de ${viewPrefs[activeKey].length}`;
-  }
+function moveViewRow(kind: ViewKind, row: HTMLElement, to: number) {
+  const group = viewGroups[kind];
+  const order = viewPrefs[group.order];
+  const id = row.dataset.viewId!;
+  const from = order.indexOf(id);
+  const list = row.parentElement;
+  if (!list || from < 0 || !Number.isInteger(to) || to < 0 || to >= order.length || from === to) return;
+  const next = [...order];
+  next.splice(from, 1);
+  next.splice(to, 0, id);
+  viewPrefs[group.order] = next;
   saveViewPrefs();
-  applyViewLayout();
-  applyIndicatorLayout();
-  renderViewDialog({ id, action, list: kind });
-  const status = document.querySelector("#view-status");
-  if (status) status.textContent = message;
+  group.apply();
+  list.insertBefore(row, list.children[to + (from < to ? 1 : 0)] ?? null);
+  row.querySelector<HTMLButtonElement>(".view-handle")?.focus();
+  const label = group.defs.find((def) => def.id === id)?.label ?? id;
+  document.querySelector("#view-status").textContent = `${label}: de la posición ${from + 1} a la ${to + 1} de ${order.length}.`;
 }
 
 function renderFilterChips() {
@@ -1640,9 +1622,21 @@ async function downloadAttachment(url, name, button, req?: string) {
   }
 }
 
+function renderQueryFailure(req: string, message: string, accessError: boolean) {
+  elements.queryResult.innerHTML = `<div class="lookup-result-heading"><span class="req-number">${escapeHtml(req)}</span>
+    <h3>No se pudo consultar la REQ</h3></div>
+    <p>${escapeHtml(webError(message))}</p>
+    <button type="button" class="secondary" ${accessError ? "data-query-renew" : "data-query-retry"}>${accessError ? "Renovar acceso" : "Reintentar"}</button>`;
+  elements.queryResult.hidden = false;
+  elements.queryResult.scrollIntoView?.({ block: "nearest" });
+}
+
 async function queryReq(req, rowButton: any = null) {
   if (state.queryPendingReq || state.dashboard?.monitor?.activeTask) return;
   state.queryPendingReq = req;
+  queryResultReq = req;
+  elements.queryResult.hidden = true;
+  elements.queryResult.innerHTML = "";
   const button = elements.queryForm.querySelector("button");
   button.disabled = true;
   setLoading(button, true);
@@ -1650,17 +1644,26 @@ async function queryReq(req, rowButton: any = null) {
     rowButton.disabled = true;
     setLoading(rowButton, true);
   }
-  button.textContent = "Consultando...";
+  button.textContent = "Consultando…";
   try {
     const data = await api<{ results: StoredResult[] }>("/api/reqs/query", { method: "POST", body: JSON.stringify({ req }) });
-    if (!handleAccessError(data.results[0]?.error)) {
-      renderQueryResult(data.results[0]);
-      elements.queryResult.scrollIntoView?.({ block: "nearest" });
-      toast(data.results[0]?.error ? "No se pudo consultar la REQ" : "Consulta completada");
+    const result = data.results?.[0];
+    if (!result) throw new Error("La consulta no devolvió un resultado. Intenta nuevamente.");
+    if (result.error) {
+      const accessError = handleAccessError(result.error);
+      if (accessError) renderQueryFailure(req, result.error, true);
+      else {
+        renderQueryResult(result);
+        elements.queryResult.insertAdjacentHTML("beforeend", '<button type="button" class="secondary" data-query-retry>Reintentar</button>');
+      }
+    } else {
+      renderQueryResult(result);
+      toast("Consulta completada");
     }
+    elements.queryResult.scrollIntoView?.({ block: "nearest" });
   } catch (error) {
     const message = errorMessage(error);
-    if (!handleAccessError(message)) toast(webError(message));
+    renderQueryFailure(req, message, handleAccessError(message));
   } finally {
     state.queryPendingReq = null;
     button.disabled = Boolean(state.dashboard?.monitor?.activeTask);
@@ -1950,6 +1953,16 @@ elements.addForm.addEventListener("submit", async (event) => {
 elements.queryForm.addEventListener("submit", (event) => {
   event.preventDefault();
   queryReq(normalizeReq(document.querySelector("#query-req").value));
+});
+
+elements.queryResult.addEventListener("click", (event) => {
+  const target = event.target as HTMLElement;
+  if (target.closest("[data-query-renew]")) openCredentialsDialog();
+  if (target.closest("[data-query-retry]") && queryResultReq) {
+    document.querySelector("#query-req").value = queryResultReq;
+    document.querySelector("#query-req").focus();
+    void queryReq(queryResultReq);
+  }
 });
 
 for (const container of [elements.queryResult, elements.detailsContent]) {
@@ -2358,13 +2371,98 @@ settingsDialog.addEventListener("click", (event: MouseEvent) => {
 });
 
 // ----- Appearance and view: every change applies and is saved immediately. -----
-for (const [kind, selector] of [["filter", "#view-filter-list"], ["indicator", "#view-indicator-list"]] as const) {
-  document.querySelector(selector).addEventListener("click", (event) => {
-    const button = event.target.closest("[data-view-action]");
-    const id = button?.closest("[data-view-id]")?.dataset.viewId;
-    if (button && id && !button.disabled) { changeView(kind, id, button.dataset.viewAction); refreshSettingsStatus(); }
+const viewPositionDialog = document.querySelector("#view-position-dialog") as HTMLDialogElement;
+const viewPosition = document.querySelector("#view-position") as HTMLSelectElement;
+let positionSource: { kind: ViewKind; row: HTMLElement } | null = null;
+let draggedRow: HTMLElement | null = null;
+let dropRow: HTMLElement | null = null;
+
+function clearViewDrop() {
+  dropRow?.removeAttribute("data-drop-edge");
+  dropRow = null;
+}
+
+for (const kind of ["filter", "indicator"] as const) {
+  const list = document.querySelector(`#view-${kind}-list`) as HTMLOListElement;
+  const group = viewGroups[kind];
+  const rowOf = (event: Event) => (event.target as Element).closest<HTMLElement>("[data-view-id]");
+  const handleOf = (event: Event) => (event.target as Element).closest<HTMLButtonElement>(".view-handle");
+  const edgeOf = (event: DragEvent, row: HTMLElement) => {
+    const bounds = row.getBoundingClientRect();
+    return event.clientY < bounds.top + bounds.height / 2 ? "before" : "after";
+  };
+
+  list.addEventListener("change", (event) => {
+    const toggle = event.target as HTMLInputElement;
+    const id = rowOf(event)?.dataset.viewId;
+    if (!id || toggle.type !== "checkbox") return;
+    const active = viewPrefs[group.active];
+    viewPrefs[group.active] = toggle.checked ? [...active, id] : active.filter((entry) => entry !== id);
+    saveViewPrefs();
+    group.apply();
+    updateViewCount(kind);
+    refreshSettingsStatus();
+  });
+  list.addEventListener("click", (event) => {
+    const handle = handleOf(event);
+    const row = rowOf(event);
+    if (!handle || !row) return;
+    const order = viewPrefs[group.order];
+    const current = order.indexOf(row.dataset.viewId!);
+    const label = group.defs.find(({ id }) => id === row.dataset.viewId)?.label;
+    positionSource = { kind, row };
+    document.querySelector("#view-position-title").textContent = `Reordenar ${label}`;
+    viewPosition.replaceChildren(...order.map((_, index) => new Option(`${index + 1} de ${order.length}`, String(index))));
+    viewPosition.selectedIndex = current;
+    handle.focus({ preventScroll: true });
+    viewPositionDialog.showModal();
+  });
+  list.addEventListener("dragstart", (event) => {
+    const row = rowOf(event);
+    if (!handleOf(event) || !row || !event.dataTransfer) return;
+    draggedRow = row;
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", row.dataset.viewId!);
+  });
+  list.addEventListener("dragover", (event) => {
+    const row = rowOf(event);
+    clearViewDrop();
+    if (!row || draggedRow?.parentElement !== list || row === draggedRow) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+    dropRow = row;
+    row.dataset.dropEdge = edgeOf(event, row);
+  });
+  list.addEventListener("dragleave", (event) => {
+    if (!list.contains(event.relatedTarget as Node | null)) clearViewDrop();
+  });
+  list.addEventListener("drop", (event) => {
+    const target = rowOf(event);
+    const source = draggedRow;
+    clearViewDrop();
+    if (!source || source.parentElement !== list || !target || target === source) return;
+    event.preventDefault();
+    const rows = Array.from(list.children);
+    const from = rows.indexOf(source);
+    const insertion = rows.indexOf(target) + (edgeOf(event, target) === "after" ? 1 : 0);
+    moveViewRow(kind, source, insertion - (from < insertion ? 1 : 0));
+    draggedRow = null;
+  });
+  list.addEventListener("dragend", () => {
+    clearViewDrop();
+    draggedRow = null;
   });
 }
+document.querySelector("#view-position-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const source = positionSource;
+  viewPositionDialog.close();
+  if (source) moveViewRow(source.kind, source.row, Number(viewPosition.value));
+});
+document.querySelector("#view-position-cancel").addEventListener("click", () => viewPositionDialog.close());
+viewPositionDialog.addEventListener("close", () => {
+  if (!viewPositionDialog.open) positionSource = null;
+});
 document.querySelector("#view-reset").addEventListener("click", () => {
   resetViewPrefs();
   applyViewLayout();
