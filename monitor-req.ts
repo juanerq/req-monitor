@@ -51,6 +51,7 @@ type ReqResult = {
   pullRequestUrls: string[];
   detailUrl: string | null;
   latestOperationsComment: Comment | null;
+  requesterRepliesAfterOperations?: Comment[];
   comments?: Array<Comment & { isResponse: boolean }>;
   activeDeadline: ActiveDeadline | null;
   error?: string;
@@ -215,10 +216,12 @@ function trimToTeamsLimit(message: string): string {
 
 function buildNotification(result: ReqResult, newOperationsComment = false, deadlineAt?: string,
   deadlineNotice?: "proximity" | "reminder", dueToday?: string): string {
-  const comment = result.latestOperationsComment;
   const finalized = result.conversationStatus === "Finalizada";
+  const answered = result.conversationStatus === "Respondida" && !newOperationsComment && !deadlineNotice;
+  const comment = answered
+    ? result.requesterRepliesAfterOperations?.at(-1) ?? null
+    : result.latestOperationsComment;
   const outcome = finalized ? closureOutcome(result.status, comment?.text) ?? "unknown" : null;
-  const answered = result.conversationStatus === "Respondida";
   const attachments = comment?.attachments
     .map((attachment) =>
       attachment.url
@@ -250,7 +253,9 @@ function buildNotification(result: ReqResult, newOperationsComment = false, dead
         : null,
       `Estado del portal: ${result.status ?? "Desconocido"}`,
       outcome ? `Resultado del cierre: ${closureOutcomeLabel(outcome)}` : null,
-      comment
+      answered
+        ? comment?.author ? `Solicitante: ${comment.author}` : null
+        : comment
         ? `${finalized ? "Última respuesta de Operaciones" : "Operaciones"}: ${operationsReviewerName(comment)}`
         : null,
       comment?.date ? `Fecha: ${comment.date}` : null,
@@ -492,7 +497,7 @@ export function buildTeamsPayload(
     }
     const leftover: string[] = [];
     for (const line of section.split("\n")) {
-      const match = line.match(headings);
+      const match = (isAnswered ? line.match(/^(Solicitante):\s*(.+)$/) : null) ?? line.match(headings);
       if (match) facts.push({ title: match[1], value: match[2] });
       else if (line.trim()) leftover.push(line);
     }
@@ -543,7 +548,7 @@ export function buildTeamsPayload(
             ...paragraphs.map((text) => text.startsWith("Comentario:") ? {
               type: "Container", style: "emphasis", spacing: "Medium", separator: true,
               items: [
-                { type: "TextBlock", text: "Mensaje de Operaciones", weight: "Bolder", size: "Small" },
+                { type: "TextBlock", text: isAnswered ? "Mensaje del solicitante" : "Mensaje de Operaciones", weight: "Bolder", size: "Small" },
                 {
                   type: "TextBlock",
                   text: text.slice("Comentario:".length).trim().replace(/\r?\n(?:[ \t]*\r?\n)*/g, "\n\n"),
