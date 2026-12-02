@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import http from "node:http";
@@ -212,6 +213,27 @@ test("the owner can set, replace and clear a monitored REQ project without chang
   assert.equal((await request(`/api/reqs/${req}`, "DELETE", alice)).status, 200);
   assert.equal((await request("/api/reqs", "POST", alice, { req })).status, 201);
   assert.deepEqual((await dashboard(alice)).projectOverrides, {});
+});
+
+test("shared REQs remain read-only and rejected edits preserve owner data", async (t) => {
+  const { request, login, root } = await start(t);
+  const alice = await login("alice");
+  const bob = await login("bob");
+  const req = "REQ123";
+
+  assert.equal((await request("/api/reqs", "POST", alice, { req })).status, 201);
+  assert.equal((await request(`/api/reqs/${req}/project`, "PUT", alice,
+    { projectName: "Proyecto Águila" })).status, 200);
+  assert.equal((await request(`/api/reqs/${req}/share`, "PUT", alice,
+    { recipients: ["bob"] })).status, 200);
+
+  const settings = path.join(root, "users", "data", "alice", "settings.json");
+  const before = createHash("sha256").update(await fs.readFile(settings)).digest("hex");
+  assert.equal((await request(`/api/reqs/${req}/project`, "PUT", bob, { projectName: "Hijack" })).status, 404);
+  assert.equal((await request(`/api/reqs/${req}/lock`, "PUT", bob, { locked: true })).status, 404);
+  assert.equal((await request(`/api/reqs/${req}`, "DELETE", bob)).status, 404);
+  const after = createHash("sha256").update(await fs.readFile(settings)).digest("hex");
+  assert.equal(after, before);
 });
 
 test("only named recipients see a shared REQ and only its owner can manage it", async (t) => {
