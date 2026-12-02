@@ -17,8 +17,16 @@ export class AppAccess {
     return values.length === 1 ? values[0].slice(COOKIE.length + 1) : undefined;
   }
 
-  user(request: IncomingMessage): string | null {
-    return this.sessions.user(this.token(request));
+  async user(request: IncomingMessage): Promise<string | null> {
+    const token = this.token(request);
+    const session = this.sessions.session(token);
+    if (!session) return null;
+    if (session.accountVersion && session.accountVersion === await this.accounts.accountVersion(session.username)) {
+      // The token could have been revoked while checking the current account record.
+      return this.sessions.user(token);
+    }
+    this.sessions.revoke(token);
+    return null;
   }
 
   allows(request: IncomingMessage): boolean {
@@ -35,15 +43,15 @@ export class AppAccess {
     const { username: value, password } = (body ?? {}) as { username?: unknown; password?: unknown };
     this.loginInProgress++;
     try {
-      const username = await this.accounts.verify(value, password);
-      if (!username) {
+      const account = await this.accounts.authenticate(value, password);
+      if (!account) {
         this.nextLoginAt = Date.now() + 250;
         return { status: 401 };
       }
-      const token = this.sessions.issue(username);
+      const token = this.sessions.issue(account.username, Date.now(), account.accountVersion);
       this.sessions.revoke(this.token(request));
       response.setHeader("Set-Cookie", `${COOKIE}=${token}; ${COOKIE_ATTRIBUTES}`);
-      return { status: 200, username };
+      return { status: 200, username: account.username };
     } finally {
       this.loginInProgress--;
     }

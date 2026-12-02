@@ -116,6 +116,10 @@ const QUERY_TIMEOUT_MESSAGE = "La consulta superó el tiempo límite. Intenta nu
 class QueryTimeoutError extends Error {
   constructor() { super(QUERY_TIMEOUT_MESSAGE); }
 }
+
+class InvalidReqGrantsError extends Error {
+  constructor() { super("Invalid REQ grants"); }
+}
 const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 const INTERVAL_MINUTES = Number(process.env.MONITOR_INTERVAL_MINUTES ?? "15");
 const RUN_ON_START = process.env.MONITOR_RUN_ON_START !== "false";
@@ -426,7 +430,7 @@ function readSettings(): MonitorSettings {
       Object.entries(settings.sharedWith).some(([req, recipients]) =>
         !/^REQ\d+$/.test(req) || !Array.isArray(recipients) ||
         recipients.some((recipient) => typeof recipient !== "string")))) {
-    throw new Error("Invalid REQ grants");
+    throw new InvalidReqGrantsError();
   }
   if (settings.intervalMinutes !== undefined) validateIntervalMinutes(settings.intervalMinutes);
   if (settings.unlockedFinalizedReqs !== undefined &&
@@ -1054,7 +1058,7 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
       { error: result.status === 429 ? "Demasiados intentos. Intentá de nuevo." : "Usuario o contraseña incorrectos" });
     return;
   }
-  const username = appAccess.user(request);
+  const username = await appAccess.user(request);
   if (!username) {
     json(response, 401, { error: "Iniciá sesión en la aplicación" });
     return;
@@ -1448,6 +1452,11 @@ async function main(): Promise<void> {
     handle(request, response).catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
       const code = /inválida|arreglo|grande|JSON|intervalMinutes/i.test(message) ? 400 : 500;
+      if (USER_ROOT && code === 500) {
+        const route = request.url?.match(/^\/api\/(dashboard|session|reqs|settings|auth|attachments|monitor)(?=[/?]|$)/)?.[1] ?? "other";
+        const category = error instanceof InvalidReqGrantsError ? "INVALID_REQ_GRANTS" : "UNEXPECTED";
+        console.error(`[api] Unexpected server error: ${request.method ?? "UNKNOWN"} ${route} (${category})`);
+      }
       json(response, code, {
         error: USER_ROOT && code === 500 ? "No se pudo completar la solicitud" : message,
       });

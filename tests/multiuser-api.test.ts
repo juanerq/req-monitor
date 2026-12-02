@@ -68,7 +68,7 @@ require("node:module").syncBuiltinESMExports();
 `);
   }
   const child = spawn(process.execPath, [...(scheduled ? ["--require", preload] : []), "--import", "tsx", "monitor-api.ts"], {
-    stdio: "ignore", env: {
+    stdio: ["ignore", "ignore", "pipe"], env: {
       ...process.env, HOME: root, MONITOR_USER_DATA_DIR: path.join(root, "users"), MONITOR_PUBLIC_ORIGIN: origin,
       MONITOR_API_HOST: "127.0.0.1", MONITOR_API_PORT: String(address.port),
       MONITOR_RUN_ON_START: String(scheduled), MONITOR_INTERVAL_MINUTES: "0", REQ_FILE: legacy,
@@ -79,6 +79,8 @@ require("node:module").syncBuiltinESMExports();
         path.join(os.homedir(), ".cache", "ms-playwright") } : {}),
     },
   });
+  let diagnostics = "";
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => { diagnostics += chunk; });
   const stopped = once(child, "exit");
   t.after(async () => {
     child.kill();
@@ -100,7 +102,7 @@ require("node:module").syncBuiltinESMExports();
     assert.match(cookie ?? "", /; Path=\/; HttpOnly; Secure; SameSite=Strict/);
     return cookie!.split(";")[0];
   }
-  return { request, login, root, base, origin };
+  return { request, login, root, base, origin, diagnostics: () => diagnostics };
 }
 
 test("app sessions protect all data routes and logout leaves the shared portal session intact", async (t) => {
@@ -234,6 +236,36 @@ test("shared REQs remain read-only and rejected edits preserve owner data", asyn
   assert.equal((await request(`/api/reqs/${req}`, "DELETE", bob)).status, 404);
   const after = createHash("sha256").update(await fs.readFile(settings)).digest("hex");
   assert.equal(after, before);
+});
+
+test("an account removed or recreated cannot use its previous application sessions", async (t) => {
+  const { request, login, root } = await start(t);
+  const old = await login("alice");
+  const unseen = await login("alice");
+  const dir = path.join(root, "users", "accounts");
+  const record = path.join(dir, "alice.json");
+
+  assert.equal((await request("/api/dashboard", "GET", old)).status, 200);
+  await fs.unlink(record);
+  assert.equal((await request("/api/dashboard", "GET", old)).status, 401);
+  await new AppAccounts(dir).create("alice", "alice example password");
+  assert.equal((await request("/api/dashboard", "GET", unseen)).status, 401);
+  const fresh = await login("alice");
+  assert.equal((await request("/api/dashboard", "GET", fresh)).status, 200);
+});
+
+test("unexpected account errors are logged without exposing private request data", async (t) => {
+  const { request, login, root, diagnostics } = await start(t);
+  const alice = await login("alice");
+  assert.equal((await request("/api/reqs", "POST", alice, { req: "REQ123" })).status, 201);
+  await fs.writeFile(path.join(root, "users", "data", "alice", "settings.json"),
+    JSON.stringify({ sharedWith: { REQ123: "private-test-marker" } }));
+  const response = await request("/api/dashboard?private-test-marker", "GET", alice);
+  assert.equal(response.status, 500);
+  assert.deepEqual(await response.json(), { error: "No se pudo completar la solicitud" });
+  for (let i = 0; i < 30 && !diagnostics().includes("[api]"); i++) await delay(10);
+  assert.match(diagnostics(), /\[api\] Unexpected server error: GET dashboard \(INVALID_REQ_GRANTS\)/);
+  assert.doesNotMatch(diagnostics(), /private-test-marker|__Host-req-monitor/);
 });
 
 test("only named recipients see a shared REQ and only its owner can manage it", async (t) => {

@@ -84,11 +84,22 @@ export class AppAccounts {
   }
 
   async verify(value: unknown, password: unknown): Promise<string | null> {
+    return (await this.authenticate(value, password))?.username ?? null;
+  }
+
+  async authenticate(value: unknown, password: unknown): Promise<{ username: string; accountVersion: string } | null> {
     const username = normalizeUsername(value);
     if (!username || !validPassword(password)) return null;
     const record = await this.credentials(username);
     const hash = await passwordHash(password, record?.salt ?? DUMMY_SALT);
-    return timingSafeEqual(hash, record?.hash ?? DUMMY_HASH) && record ? username : null;
+    return timingSafeEqual(hash, record?.hash ?? DUMMY_HASH) && record
+      ? { username, accountVersion: record.salt.toString("hex") } : null;
+  }
+
+  async accountVersion(value: unknown): Promise<string | null> {
+    const username = normalizeUsername(value);
+    if (!username) return null;
+    return (await this.credentials(username))?.salt.toString("hex") ?? null;
   }
 }
 
@@ -97,9 +108,9 @@ function tokenHash(token: string): string {
 }
 
 export class AppSessions {
-  private readonly sessions = new Map<string, { username: string; expiresAt: number }>();
+  private readonly sessions = new Map<string, { username: string; expiresAt: number; accountVersion?: string }>();
 
-  issue(username: string, now = Date.now()): string {
+  issue(username: string, now = Date.now(), accountVersion?: string): string {
     if (this.sessions.size >= MAX_SESSIONS) {
       for (const [key, session] of this.sessions) {
         if (session.expiresAt <= now) this.sessions.delete(key);
@@ -107,16 +118,20 @@ export class AppSessions {
       if (this.sessions.size >= MAX_SESSIONS) throw new Error("App session limit reached");
     }
     const token = randomBytes(32).toString("base64url");
-    this.sessions.set(tokenHash(token), { username, expiresAt: now + SESSION_MS });
+    this.sessions.set(tokenHash(token), { username, expiresAt: now + SESSION_MS, accountVersion });
     return token;
   }
 
   user(token: string | undefined, now = Date.now()): string | null {
+    return this.session(token, now)?.username ?? null;
+  }
+
+  session(token: string | undefined, now = Date.now()): { username: string; accountVersion?: string } | null {
     if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
     const key = tokenHash(token);
     const session = this.sessions.get(key);
     if (!session) return null;
-    if (session.expiresAt > now) return session.username;
+    if (session.expiresAt > now) return session;
     this.sessions.delete(key);
     return null;
   }
