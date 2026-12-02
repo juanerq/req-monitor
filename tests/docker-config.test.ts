@@ -6,7 +6,8 @@ test("Docker image copies imported deadline source before typecheck", () => {
   const dockerfile = fs.readFileSync("Dockerfile", "utf8");
   assert.match(dockerfile, /^COPY \. \.\/$/m, "Dockerfile copies allowlisted sources from context");
   const included = new Set(fs.readFileSync(".dockerignore", "utf8").split(/\r?\n/).filter((rule) => rule.startsWith("!")));
-  for (const source of ["deadline.ts", "closure-outcome.ts", "operations-reviewer.ts", "auth-session.ts", "portal-accounts.ts", "portal-routing.ts", "req-details.ts"]) {
+  for (const source of ["deadline.ts", "closure-outcome.ts", "operations-reviewer.ts", "auth-session.ts", "portal-accounts.ts", "portal-routing.ts", "req-details.ts",
+    "app-access.ts", "app-accounts.ts", "app-user.ts", "backup-api.ts", "backup-drive.ts", "backup-service.ts", "backup.ts"]) {
     assert.ok(included.has(`!${source}`), `${source} must be in the image`);
   }
   assert.match(dockerfile, /RUN .*pnpm typecheck/);

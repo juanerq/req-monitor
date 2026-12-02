@@ -6,6 +6,7 @@
     "check-req": "tsx check-req.ts",
     "monitor-req": "tsx monitor-req.ts",
     "monitor-api": "tsx monitor-api.ts",
+    "app-user": "tsx app-user.ts",
     "auth": "tsx check-req.ts --login",
     "typecheck": "tsc && tsc -p tsconfig.web.json",
     "build": "vite build",

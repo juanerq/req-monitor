@@ -191,7 +191,26 @@ Para una ejecución manual parcial, envía `{"reqs":["REQ123","REQ456"]}` a `POS
 
 Cuando una REQ previamente notificada como «Pendiente de respuesta» pasa a «Respondida», se envía una tarjeta nueva con la etiqueta «REQ respondida» en el color de acento de Teams, en lugar del verde de «Cierre aprobado». Las tarjetas muestran los datos principales como campos etiquetados y separan comentarios y adjuntos del botón para abrir la REQ. Los webhooks de Teams no modifican tarjetas enviadas anteriormente; las tarjetas históricas permanecen como registro del estado anterior.
 
-API no usa token y debe permanecer publicada exclusivamente en `127.0.0.1`.
+Por defecto, la API local no usa token y debe permanecer publicada exclusivamente en `127.0.0.1`.
+
+### Modo multiusuario
+
+Para usar cuentas individuales, ejecuta **una sola instancia** del monitor detrás de un proxy HTTPS de confianza, con el servidor de la app accesible solo desde ese proxy. Configura `MONITOR_USER_DATA_DIR` en un directorio privado y persistente, propiedad del usuario del servicio (permisos `0700`), y `MONITOR_PUBLIC_ORIGIN` con el origen HTTPS exacto del tablero, sin barra final. No uses el mismo directorio que los datos del modo local. La app no importa las REQ ni los webhooks anteriores.
+
+1. Crea cada cuenta en el servidor como el usuario del servicio. En Bash, lee la contraseña sin mostrarla ni pasarla como argumento:
+
+   ```bash
+   export MONITOR_USER_DATA_DIR=runtime/users
+   export MONITOR_PUBLIC_ORIGIN=https://monitor.example.com
+   read -rsp 'Contraseña de la aplicación: ' password; printf '\n'
+   printf '%s\n' "$password" | pnpm app-user add ana
+   unset password
+   ```
+
+2. Ejecuta `pnpm monitor-api` con esas mismas variables y abre la URL HTTPS. Usa la cuenta de la aplicación para entrar; luego cualquiera de las cuentas autorizadas puede usar **Acceso al portal** para renovar la sesión común con el único usuario de MiAsistencia360 acordado. Cerrar sesión en el tablero no cierra el portal.
+3. Agrega tus REQ y configura tus destinos de Teams en **Configuración**. Para compartir una REQ, abre su menú **Más acciones → Compartir REQ** e ingresa los usuarios autorizados. Los destinatarios ven el último resultado guardado y sus adjuntos, sin editarlo, monitorearlo ni recibir alertas. Quita sus nombres para revocar el acceso.
+
+Cada REQ tiene un solo propietario. Las cuentas deben ser de confianza: pueden dar de alta REQ no asignadas que la cuenta común del portal pueda consultar. Usa cuentas individuales en el equipo, no expongas el directorio de datos y no reutilices nombres de cuentas eliminadas. Las sesiones de la app caducan a las ocho horas o al reiniciar el servicio. El intervalo de monitoreo es global y se configura con `MONITOR_INTERVAL_MINUTES`; se conserva el horario laboral. Para comprobar la sintaxis del comando de alta, usa `pnpm app-user --help`.
 
 ## Interfaz web
 
@@ -204,6 +223,7 @@ Con API activa, abre `http://127.0.0.1:8787`. La interfaz permite:
 - «Consulta directa» abre un panel sin quitar espacio a la tabla. **Configuración** es una ventana propia con categorías a la izquierda (Apariencia y vista, Monitoreo, Notificaciones y Copias de seguridad) y solo muestra la categoría elegida; en pantallas pequeñas las categorías pasan arriba. Navegás con Tab o con las flechas, Inicio y Fin sobre la lista de categorías; cada categoría indica su estado (por ejemplo «Activo · cada 15 min» o «Sin configurar»). Los interruptores indican «Activado/Desactivado» con texto, y las explicaciones extra aparecen en el lugar con el ícono de ayuda. Los cambios de Monitoreo y Copias quedan pendientes hasta pulsar **Guardar cambios** (o **Descartar**); mientras haya cambios sin guardar, cerrar la ventana o cambiar de categoría se bloquea y se señala cómo resolverlos. Apariencia y vista guarda sus cambios al instante. El tablero siempre usa el tema oscuro. La opción **Solo la última REQ por microservicio y tipo** está en **Filtros avanzados**.
 - La tabla muestra por separado el estado de conversación calculado y el estado literal observado en el portal; si este último falta, indica «Estado no disponible». Ambos también aparecen en «Ver detalles»; el estado de conversación sigue rigiendo alertas y recordatorios.
 - El proyecto observado se extrae de una línea explícita `Proyecto:` en la descripción detallada del portal. Si falta, la tabla puede mostrar un proyecto **inferido** cuando el microservicio coincide con el de otra REQ configurada que sí tiene proyecto; «Ver detalles» identifica el valor inferido. Ante proyectos distintos o ninguna coincidencia, permanece «Proyecto no disponible». La inferencia no cambia los resultados guardados, la consulta manual ni las tarjetas de Teams. Para obtener nuevos datos del portal, ejecuta el monitor; la tabla recarga datos locales automáticamente.
+- En **Ver detalles → Editar proyecto**, podés asignar o corregir el proyecto de cualquier REQ que monitoreás, incluso si está bloqueada o todavía no se consultó. El valor manual tiene prioridad en tu tabla y sus filtros, sin modificar el portal ni las notificaciones. Dejá el campo vacío y guardá para volver al valor automático.
 - El título de la solicitud aparece en una sola línea debajo del número de REQ, dentro de la columna de identidad; la columna «Detalle» ya no ocupa espacio por separado. El título sigue disponible para buscar y filtrar, y «Ver detalles» muestra el texto completo sin recortarlo.
 - «Crear REQ» abre una ventana con los tipos disponibles. «Análisis de código estático» muestra los siete parámetros de configuración obligatorios (sede, tipo de operación, servicio, tipo de solicitud, tipo de cliente, dirección IP y cantidad de usuarios), el mensaje sugerido con botones para editar la plantilla y copiar el texto guardado, y la instrucción de adjuntar un archivo en 7zip. Los cambios de plantilla se guardan solo en el navegador actual y permanecen al recargar. La solicitud se crea manualmente en el portal.
 - En **Crear REQ → Validación de SSD & Código**, ingresá el microservicio, el código del pull request y el proyecto. Elegí `API MANAGEMENT`, `WHATSAPP` o `SALESFORCE_MS` para generar la URL del repositorio de Azure con el nombre del microservicio. Elegí `NestJS`, `Go` o `Quarkus` como tecnología y agregá una nota si hace falta. La descripción usa el saludo según la hora de Bogotá (cambia a mediodía) e incluye la rama `qa`. Copiá el texto, abrí el formulario oficial y adjuntá el HLS y, si corresponde, los avales de consumo a legados antes de enviar.

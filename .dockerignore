@@ -11,6 +11,13 @@
 !monitor-auth.ts
 !monitor-progress.ts
 !auth-session.ts
+!app-access.ts
+!app-accounts.ts
+!app-user.ts
+!backup-api.ts
+!backup-drive.ts
+!backup-service.ts
+!backup.ts
 !portal-accounts.ts
 !portal-routing.ts
 !req-details.ts

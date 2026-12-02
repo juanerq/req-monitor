@@ -51,6 +51,7 @@ type ReqResult = {
   pullRequestUrls: string[];
   detailUrl: string | null;
   latestOperationsComment: Comment | null;
+  requesterRepliesAfterOperations?: Comment[];
   comments?: Array<Comment & { isResponse: boolean }>;
   activeDeadline: ActiveDeadline | null;
   error?: string;
@@ -243,10 +244,12 @@ function trimToTeamsLimit(message: string): string {
 
 function buildNotification(result: ReqResult, newOperationsComment = false, deadlineAt?: string,
   deadlineNotice?: "proximity" | "reminder", dueToday?: string): string {
-  const comment = result.latestOperationsComment;
   const finalized = result.conversationStatus === "Finalizada";
+  const answered = result.conversationStatus === "Respondida" && !newOperationsComment && !deadlineNotice;
+  const comment = answered
+    ? result.requesterRepliesAfterOperations?.at(-1) ?? null
+    : result.latestOperationsComment;
   const outcome = finalized ? closureOutcome(result.status, comment?.text) ?? "unknown" : null;
-  const answered = result.conversationStatus === "Respondida";
   const attachments = comment?.attachments
     .map((attachment) =>
       attachment.url
@@ -278,7 +281,9 @@ function buildNotification(result: ReqResult, newOperationsComment = false, dead
         : null,
       `Estado del portal: ${result.status ?? "Desconocido"}`,
       outcome ? `Resultado del cierre: ${closureOutcomeLabel(outcome)}` : null,
-      comment
+      answered
+        ? comment?.author ? `Solicitante: ${comment.author}` : null
+        : comment
         ? `${finalized ? "Última respuesta de Operaciones" : "Operaciones"}: ${operationsReviewerName(comment)}`
         : null,
       comment?.date ? `Fecha: ${comment.date}` : null,
@@ -531,7 +536,7 @@ export function buildTeamsPayload(
         continue;
       }
       readingLinks = false;
-      const match = line.match(headings);
+      const match = (isAnswered ? line.match(/^(Solicitante):\s*(.+)$/) : null) ?? line.match(headings);
       if (match) facts.push({ title: match[1], value: match[2] });
       else if (line.trim()) leftover.push(line);
     }
@@ -587,7 +592,7 @@ export function buildTeamsPayload(
             ...paragraphs.flatMap<Record<string, unknown>>((text) => text.startsWith("Comentario:") ? [{
               type: "Container", style: "emphasis", spacing: "Medium", separator: true,
               items: [
-                { type: "TextBlock", text: "Mensaje de Operaciones", weight: "Bolder", size: "Small" },
+                { type: "TextBlock", text: isAnswered ? "Mensaje del solicitante" : "Mensaje de Operaciones", weight: "Bolder", size: "Small" },
                 {
                   type: "TextBlock",
                   text: text.slice("Comentario:".length).trim().replace(/\r?\n(?:[ \t]*\r?\n)*/g, "\n\n"),
@@ -631,13 +636,14 @@ export async function postToTeams(
   dryRun: boolean,
   actionUrl: string | null = PORTAL_URL,
   pullRequestUrls: string[] = [],
+  configuredDestinations?: string[],
 ): Promise<void> {
   if (dryRun) {
     console.log(`\n[DRY RUN]\n${message}\n`);
     return;
   }
 
-  const destinations = teamsDestinations();
+  const destinations = configuredDestinations ?? teamsDestinations();
   if (!destinations.length) throw new Error("Falta TEAMS_WEBHOOK_URL; configúralo para usar --test-notification");
   const body = JSON.stringify(buildTeamsPayload(message, actionUrl, pullRequestUrls));
   const delivery = await Promise.allSettled(destinations.map((destination) => sendTeamsDestination(destination, body)));

@@ -10,7 +10,7 @@
     <link rel="icon" type="image/svg+xml" sizes="any" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%23302951'/%3E%3Cpath d='M3 12h4l3-7 4 14 3-7h4' fill='none' stroke='%23c9bfff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
     <link rel="stylesheet" href="/styles.css">
   </head>
-  <body>
+  <body data-monitor-mode="local">
     <a class="skip-link" href="#main-content">Ir a las solicitudes</a>
     <header class="topbar">
       <a class="workspace-brand" href="/" aria-label="Mi Asistencia 360, inicio">
@@ -19,6 +19,7 @@
       </a>
       <div class="header-actions">
         <div class="account-actions">
+          <button id="app-logout" class="secondary" type="button" hidden>Cerrar sesión</button>
           <button id="credentials-button" class="credentials-button" type="button" popovertarget="credentials-dialog" aria-haspopup="dialog" aria-expanded="false" aria-controls="credentials-dialog" title="Cuentas de MiAsistencia360"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3 19c.6-3.3 3-5 6-5s5.4 1.7 6 5"/><path d="M16 5.2a3 3 0 0 1 0 5.6M18 14.4c1.8.6 2.8 2.2 3 4.6"/></svg><span>Cuentas</span><svg class="icon chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
           <button id="settings-button" class="secondary settings-button" type="button" aria-haspopup="dialog" aria-label="Configuración" title="Configuración">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2h-1a1 1 0 0 0-1 1v.2a2 2 0 0 1-1 1.7l-.4.2a2 2 0 0 1-2 0l-.2-.1a1 1 0 0 0-1.4.4l-1 1.7a1 1 0 0 0 .4 1.4l.2.1a2 2 0 0 1 1 1.7v.5a2 2 0 0 1-1 1.8l-.2.1a1 1 0 0 0-.4 1.4l1 1.7a1 1 0 0 0 1.4.4l.2-.1a2 2 0 0 1 2 0l.4.2a2 2 0 0 1 1 1.7v.2a1 1 0 0 0 1 1h2a1 1 0 0 0 1-1v-.2a2 2 0 0 1 1-1.7l.4-.2a2 2 0 0 1 2 0l.2.1a1 1 0 0 0 1.4-.4l1-1.7a1 1 0 0 0-.4-1.4l-.2-.1a2 2 0 0 1-1-1.8v-.5a2 2 0 0 1 1-1.7l.2-.1a1 1 0 0 0 .4-1.4l-1-1.7a1 1 0 0 0-1.4-.4l-.2.1a2 2 0 0 1-2 0l-.4-.2a2 2 0 0 1-1-1.7V3a1 1 0 0 0-1-1z" transform="translate(0 1.3)"/><circle cx="12" cy="12" r="3"/></svg>
@@ -124,7 +125,39 @@
           <div id="empty-state" class="empty-state" hidden>No hay REQ configuradas.</div>
         </div>
       </section>
+      <section id="shared-requests" class="list-section" hidden aria-labelledby="shared-requests-title">
+        <div class="section-heading"><div><h2 id="shared-requests-title">REQ compartidas conmigo</h2>
+          <p class="section-description">Acceso de solo lectura. No se incluyen en tu monitoreo ni en tus alertas.</p></div></div>
+        <ul id="shared-request-list"></ul>
+      </section>
     </main>
+
+    <dialog closedby="any" id="app-login-dialog" class="workspace-dialog command-panel" aria-labelledby="app-login-title">
+      <form id="app-login-form" class="command-section">
+        <h2 id="app-login-title">Acceso al monitor</h2>
+        <p>Usa tu cuenta de la aplicación, no las credenciales de MiAsistencia360.</p>
+        <label for="app-login-username">Usuario</label>
+        <input id="app-login-username" name="username" autocomplete="username" maxlength="64" required autofocus>
+        <label for="app-login-password">Contraseña</label>
+        <input id="app-login-password" name="password" type="password" autocomplete="current-password" required>
+        <p id="app-login-error" role="alert"></p>
+        <div class="dialog-actions"><button class="primary" type="submit">Iniciar sesión</button></div>
+      </form>
+    </dialog>
+
+    <dialog closedby="any" id="req-sharing-dialog" class="workspace-dialog command-panel" aria-labelledby="req-sharing-title">
+      <form id="req-sharing-form" class="command-section">
+        <h2 id="req-sharing-title">Compartir REQ</h2>
+        <label for="req-sharing-recipients">Usuarios con acceso de solo lectura</label>
+        <textarea id="req-sharing-recipients" aria-describedby="req-sharing-hint" rows="3"></textarea>
+        <p id="req-sharing-hint">Separa los usuarios con comas. Deja el campo vacío para retirar todo el acceso.</p>
+        <p id="req-sharing-error" role="alert"></p>
+        <div class="dialog-actions">
+          <button class="secondary" type="button" commandfor="req-sharing-dialog" command="close">Cancelar</button>
+          <button class="primary" type="submit">Guardar acceso</button>
+        </div>
+      </form>
+    </dialog>
 
     <dialog closedby="any" id="pr-link-dialog" class="workspace-dialog command-panel" aria-labelledby="pr-link-title">
       <header class="details-dialog-header">
@@ -195,7 +228,7 @@
               </div>
               <div class="panel-actions"><button id="view-reset" class="ghost" type="button">Restablecer vista</button></div>
               <p id="view-status" class="sr-only" role="status"></p>
-              <dialog id="view-position-dialog" aria-labelledby="view-position-title">
+              <dialog closedby="any" id="view-position-dialog" aria-labelledby="view-position-title">
                 <form id="view-position-form">
                   <h4 id="view-position-title"></h4>
                   <label for="view-position">Nueva posición</label>

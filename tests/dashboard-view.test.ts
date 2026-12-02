@@ -40,6 +40,13 @@ async function openView(page: Page) {
   await page.locator("#settings-panel-view").waitFor();
 }
 
+async function moveViewItem(page: Page, name: string, position: string) {
+  await page.locator("#settings-dialog").getByRole("button", { name: `Reordenar ${name}`, exact: true }).click();
+  const move = page.getByRole("dialog", { name: `Reordenar ${name}`, exact: true });
+  await move.getByLabel("Nueva posición").selectOption(position);
+  await move.getByRole("button", { name: "Mover", exact: true }).click();
+}
+
 test("quick filters can be pinned, ordered, restored and persist; applied ones are never lost", async () => {
   const browser = await chromium.launch();
   try {
@@ -52,17 +59,17 @@ test("quick filters can be pinned, ordered, restored and persist; applied ones a
     await page.getByRole("button", { name: "Quitar filtro: Tipo de REQ" }).waitFor();
     await openView(page);
     const dialog = page.locator("#settings-dialog");
-    const pin = (name: string) => dialog.getByRole("button", { name: `Fijar «${name}» en la barra principal` });
-    assert.equal(await pin("Conversación").getAttribute("aria-pressed"), "true");
-    assert.equal(await pin("Proyecto").getAttribute("aria-pressed"), "false");
-    assert.match(await dialog.locator('[data-view-id="type"]').innerText(), /Fijado/);
+    const pin = (name: string) => dialog.getByRole("switch", { name, exact: true });
+    assert.equal(await pin("Conversación").isChecked(), true);
+    assert.equal(await pin("Proyecto").isChecked(), false);
+    assert.equal(await pin("Tipo de REQ").isChecked(), true);
 
-    await pin("Conversación").click();
-    await pin("Tipo de REQ").click();
-    await pin("Proyecto").click();
-    await dialog.getByRole("button", { name: "Subir Proyecto" }).click();
+    await pin("Conversación").press("Space");
+    await pin("Tipo de REQ").press("Space");
+    await pin("Proyecto").press("Space");
+    await moveViewItem(page, "Proyecto", "0");
     assert.deepEqual(await quickIds(page), ["project", "portal"]);
-    assert.match(await dialog.locator("#view-status").innerText(), /Proyecto en la posición 1 de 2/);
+    assert.match(await dialog.locator("#view-status").innerText(), /Proyecto: de la posición \d+ a la 1 de \d+\./);
     assert.equal(await page.locator("#advanced-filter-list > [data-filter-item=\"type\"]").count(), 1,
       "unpinned filters stay available in the advanced filters");
     assert.equal(await page.locator("#filter-type").inputValue(), "Type A", "hiding a filter keeps its value");
@@ -98,8 +105,8 @@ test("summary indicators can be hidden and reordered without changing the data",
     const count = await page.locator("#filter-count").innerText();
     await openView(page);
     const dialog = page.locator("#settings-dialog");
-    await dialog.getByRole("button", { name: "Mostrar «Plazos en riesgo» en el resumen" }).click();
-    await dialog.getByRole("button", { name: "Subir Pendientes de respuesta" }).click();
+    await dialog.getByRole("switch", { name: "Plazos en riesgo", exact: true }).press("Space");
+    await moveViewItem(page, "Pendientes de respuesta", "0");
     assert.deepEqual(await summaryIds(page), ["pending", "all", "recent"]);
     await page.keyboard.press("Escape");
     assert.equal(await page.locator("#filter-count").innerText(), count);

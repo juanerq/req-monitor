@@ -9,5 +9,5 @@
     "esModuleInterop": true,
     "skipLibCheck": true
   },
-  "include": ["check-req.ts", "monitor-req.ts", "monitor-api.ts"]
+  "include": ["check-req.ts", "monitor-req.ts", "monitor-api.ts", "app-user.ts"]
 }

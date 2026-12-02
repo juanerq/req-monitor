@@ -367,8 +367,12 @@ test("manual REQ query opens Acceso for authentication errors without showing CL
     showPopover() { this.open = true; this.shows++; } };
   const messages: string[] = [];
   let answer: { results?: object[]; error?: string; ok: boolean } = { ok: true };
+  const queryOutput = { innerHTML: "", hidden: true, insertAdjacentHTML(_position: string, html: string) {
+    this.innerHTML += html;
+  } };
   const document = { querySelector: (selector: string) => ({
     "#query-form": { querySelector: () => button },
+    "#query-result": queryOutput,
     "#credentials-dialog": dialog,
   } as Record<string, unknown>)[selector] ?? {} };
   const fetch = async () => ({ ok: answer.ok, status: answer.ok ? 200 : 500,
@@ -402,13 +406,14 @@ test("manual REQ query opens Acceso for authentication errors without showing CL
   answer = { ok: false, error: "Error de red al conectar al portal" };
   await query();
   assert.equal(dialog.open, false, "network failures must not be treated as expired sessions");
-  assert.match(messages.at(-1) ?? "", /Error de red/);
+  assert.match(queryOutput.innerHTML, /Error de red/);
+  assert.match(queryOutput.innerHTML, /data-query-retry/);
 
   vm.runInContext("renderQueryResult = (result) => { this.lastQueryResult = result; }", context);
   answer = { ok: true, results: [{ req: "REQ123", error: "REQ no disponible" }] };
   await query();
   assert.equal(dialog.open, false);
-  assert.equal(messages.at(-1), "No se pudo consultar la REQ");
+  assert.match(queryOutput.innerHTML, /data-query-retry/);
 
   answer = { ok: true, results: [{ req: "REQ123", status: "Abierta" }] };
   await query();
@@ -1144,7 +1149,7 @@ function filterHarness() {
   const context = vm.createContext({ document, URL, console, agGrid: grid.agGrid });
   const script = frontendSource().split('elements.credentialsButton.addEventListener')[0];
   vm.runInContext(
-    `${script}\nthis.renderRowsForTest = renderRows; this.toggleDetailsForTest = toggleDetails; this.setFiltersForTest = (text, status) => { this.testFilters = { text, status }; gridApi.setGridOption('quickFilterText', text); gridApi.setFilterModel(status === 'all' ? null : { status: { filter: status } }); }; this.getFiltersForTest = () => this.testFilters; this.clearTableFiltersForTest = clearTableFilters; this.selectedReqsForTest = selectedReqs; this.setDashboardForTest = (reqs) => { state.dashboard = { reqs }; };`,
+    `${script}\nthis.renderRowsForTest = renderRows; this.toggleDetailsForTest = toggleDetails; this.setFiltersForTest = (text, status) => { this.testFilters = { text, status }; gridApi.setGridOption('quickFilterText', text); gridApi.setFilterModel(status === 'all' ? null : { status: { filter: status } }); }; this.getFiltersForTest = () => this.testFilters; this.clearTableFiltersForTest = clearTableFilters; this.selectedReqsForTest = selectedReqs; this.setDashboardForTest = (reqs, projectOverrides) => { state.dashboard = { reqs, projectOverrides }; };`,
     context,
   );
   const typed = context as unknown as {
@@ -1154,7 +1159,7 @@ function filterHarness() {
     clearTableFiltersForTest: () => void;
     selectedReqsForTest: () => string[];
     getFiltersForTest: () => { text: string; status: string };
-    setDashboardForTest: (reqs: string[]) => void;
+    setDashboardForTest: (reqs: string[], projectOverrides?: Record<string, string>) => void;
   };
   const rows = () => [
     { req: "REQ100", status: "En curso", projectName: "Proyecto Alfa", microservices: ["servicio-pagos"] },
@@ -1164,6 +1169,27 @@ function filterHarness() {
   const renderAll = () => { typed.setDashboardForTest(["REQ100", "REQ200", "REQ300"]); typed.renderRowsForTest(["REQ100", "REQ200", "REQ300"], rows()); };
   return { fields, list, panel, dialog, cell: panel, detailsButton, typed, renderAll, stub, grid };
 }
+
+test("manual projects appear in the table and details even before the first check", () => {
+  const ui = filterHarness();
+  const reqs = ["REQ100", "REQ200", "REQ300"];
+  const results = [
+    { req: "REQ100", projectName: "Detected", microservices: ["shared"] },
+    { req: "REQ300", microservices: ["shared"] },
+  ];
+  ui.typed.setDashboardForTest(reqs, { REQ100: "Corrected", REQ200: "Assigned" });
+  ui.typed.renderRowsForTest(reqs, results);
+  assert.match(ui.list.innerHTML, /Corrected/);
+  assert.match(ui.list.innerHTML, /Assigned/);
+  assert.match(ui.list.innerHTML, /Detected \(inferido\)/);
+  ui.typed.toggleDetailsForTest({ dataset: { details: "REQ200" } });
+  assert.match(ui.panel.innerHTML, /Editar proyecto/);
+  assert.match(ui.panel.innerHTML, /Assigned/);
+  ui.typed.setDashboardForTest(reqs);
+  ui.typed.renderRowsForTest(reqs, results);
+  assert.doesNotMatch(ui.list.innerHTML, /Corrected|Assigned/);
+  assert.match(ui.list.innerHTML, /Proyecto no disponible/);
+});
 
 test("searchable filter suggestions follow monitored REQs without clearing a current choice", () => {
   const ui = filterHarness();

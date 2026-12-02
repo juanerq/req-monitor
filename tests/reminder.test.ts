@@ -56,10 +56,19 @@ test("answered REQ sends a resolution update once after a pending Teams alert", 
   const now = new Date("2026-10-09T13:15:00Z");
   const pending = await processReqResult(result, undefined, now, false, send);
   assert.equal(sent.length, 1);
-  const answered = { ...result, conversationStatus: "Respondida" as const, checkedAt: "2026-10-09T13:20:00.000Z" };
+  const reply = { author: "Solicitante de prueba", date: "9 oct 2026, 08:20",
+    text: "Adjunto el SSD actualizado.", attachments: [] };
+  const answered = { ...result, conversationStatus: "Respondida" as const, checkedAt: "2026-10-09T13:20:00.000Z",
+    requesterRepliesAfterOperations: [{ ...reply, date: "9 oct 2026, 08:15", text: "Estoy revisando el SSD." }, reply] };
   const resolved = await processReqResult(answered, pending, now, false, send);
   assert.equal(sent.length, 2);
   assert.match(sent[1], /^REQ respondida por el solicitante: REQ123/);
+  const card = JSON.stringify(buildTeamsPayload(sent[1], null, []));
+  assert.match(card, /"title":"Solicitante","value":"Solicitante de prueba"/);
+  assert.match(card, /"title":"Fecha","value":"9 oct 2026, 08:20"/);
+  assert.match(card, /Mensaje del solicitante/);
+  assert.match(card, /Adjunto el SSD actualizado\./);
+  assert.doesNotMatch(card, /Mensaje de Operaciones|Before 09\/10\/2026|Estoy revisando el SSD/);
   assert.equal(resolved.conversationStatus, "Respondida");
   await processReqResult(answered, resolved, now, false, send);
   assert.equal(sent.length, 2);
